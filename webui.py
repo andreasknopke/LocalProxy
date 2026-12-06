@@ -432,6 +432,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "loop_guard_ngram_chars": 96,
         "loop_guard_ngram_repeats": 3,
         "loop_guard_hint": "",
+        "foreign_char_guard_enabled": True,
+        "foreign_char_guard_min": 8,
+        "foreign_char_guard_ratio": 0.6,
+        "foreign_char_guard_window": 240,
+        "foreign_char_guard_max_retries": 1,
+        "foreign_char_guard_note": "",
         "coworker": {
             "enabled": True,
             "max_delegations_per_request": 2,
@@ -1802,6 +1808,35 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
         <label>Anti-Loop-Hinweis (optional)</label>
         <textarea id="loop_guard_hint" rows="3" placeholder="Leer = Standardtext. Platzhalter {kind} und {count}."></textarea>
       </div>
+      <h4 style="margin-top:24px;border-top:1px solid var(--border);padding-top:12px">🈶 Fremdzeichen-Guard</h4>
+      <div class="hint">Erkennt chinesische/japanische/koreanische Schriftzeichen im laufenden Antwort-Stream. Bei einem Ausrutscher bricht der Proxy den Backend-Stream intern ab und haengt einen Sprach-Hinweis an die Konversation (Folgeturn) — fuer den Client unsichtbar. Einzelne zitierte Fremdtoerter loesen nichts aus.</div>
+      <div class="form-group">
+        <span>Fremdzeichen-Guard aktiv</span>
+        <label class="toggle"><input type="checkbox" id="foreign_char_guard_enabled" checked><span class="slider"></span></label>
+      </div>
+      <div class="form-group">
+        <label>Mindestanzahl fremde Zeichen</label>
+        <input type="number" id="foreign_char_guard_min" min="1" max="200">
+        <div class="hint">Erst ab dieser Anzahl fremder Zeichen im Text wird geprueft.</div>
+      </div>
+      <div class="form-group">
+        <label>Anteil fremder Zeichen (0–1)</label>
+        <input type="number" id="foreign_char_guard_ratio" min="0.1" max="1" step="0.05">
+        <div class="hint">0.6 = 60 % des Textes muessen fremde Zeichen sein, damit der Guard greift.</div>
+      </div>
+      <div class="form-group">
+        <label>Prueffenster (Zeichen)</label>
+        <input type="number" id="foreign_char_guard_window" min="20" max="5000">
+        <div class="hint">Textmenge im Stream-Puffer, ab der ueberhaupt geprueft wird.</div>
+      </div>
+      <div class="form-group">
+        <label>Max. Folgeturns pro Request</label>
+        <input type="number" id="foreign_char_guard_max_retries" min="0" max="5">
+      </div>
+      <div class="form-group">
+        <label>Sprach-Hinweis (optional)</label>
+        <textarea id="foreign_char_guard_note" rows="3" placeholder="Leer = Standardtext. Platzhalter {snippet} = erkannte Fremdzeichen."></textarea>
+      </div>
       <div class="form-group">
         <label>Read-Loop-Schwelle (0=aus)</label>
         <input type="number" id="read_loop_threshold" min="0" max="100">
@@ -2456,6 +2491,13 @@ async function loadConfig() {
     document.getElementById('loop_guard_ngram_chars').value = tk.loop_guard_ngram_chars != null ? tk.loop_guard_ngram_chars : 96;
     document.getElementById('loop_guard_ngram_repeats').value = tk.loop_guard_ngram_repeats != null ? tk.loop_guard_ngram_repeats : 3;
     document.getElementById('loop_guard_hint').value = tk.loop_guard_hint || '';
+    // Fremdzeichen-Guard
+    document.getElementById('foreign_char_guard_enabled').checked = tk.foreign_char_guard_enabled !== false;
+    document.getElementById('foreign_char_guard_min').value = tk.foreign_char_guard_min != null ? tk.foreign_char_guard_min : 8;
+    document.getElementById('foreign_char_guard_ratio').value = tk.foreign_char_guard_ratio != null ? tk.foreign_char_guard_ratio : 0.6;
+    document.getElementById('foreign_char_guard_window').value = tk.foreign_char_guard_window != null ? tk.foreign_char_guard_window : 240;
+    document.getElementById('foreign_char_guard_max_retries').value = tk.foreign_char_guard_max_retries != null ? tk.foreign_char_guard_max_retries : 1;
+    document.getElementById('foreign_char_guard_note').value = tk.foreign_char_guard_note || '';
     const ls = tk.local_sampling || {};
     document.getElementById('local_temperature').value = ls.temperature != null ? ls.temperature : 0.7;
     document.getElementById('local_top_p').value = ls.top_p != null ? ls.top_p : 0.95;
@@ -2606,6 +2648,12 @@ async function saveConfig() {
     loop_guard_ngram_chars: parseInt(document.getElementById('loop_guard_ngram_chars').value) || 96,
     loop_guard_ngram_repeats: parseInt(document.getElementById('loop_guard_ngram_repeats').value) || 3,
     loop_guard_hint: document.getElementById('loop_guard_hint').value || '',
+    foreign_char_guard_enabled: document.getElementById('foreign_char_guard_enabled')?.checked ?? true,
+    foreign_char_guard_min: parseInt(document.getElementById('foreign_char_guard_min')?.value) || 8,
+    foreign_char_guard_ratio: parseFloat(document.getElementById('foreign_char_guard_ratio')?.value) || 0.6,
+    foreign_char_guard_window: parseInt(document.getElementById('foreign_char_guard_window')?.value) || 240,
+    foreign_char_guard_max_retries: parseInt(document.getElementById('foreign_char_guard_max_retries')?.value) || 1,
+    foreign_char_guard_note: document.getElementById('foreign_char_guard_note')?.value || '',
     coworker: {
       enabled: document.getElementById('coworker_enabled')?.checked ?? true,
       max_delegations_per_request: parseInt(document.getElementById('coworker_max_delegations')?.value) || 2,

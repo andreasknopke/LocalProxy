@@ -771,6 +771,142 @@ LOOP_GUARD_HINT: str = os.getenv(
 )
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# Fremdzeichen-Guard — unerwunschte Schriftzeichen (z. B. 中文) in Antworten
+# ═══════════════════════════════════════════════════════════════════════════
+# Manche Engines mischen chinesische oder japanische Schriftzeichen in
+# Antworttext und Reasoning ein. Der Guard ist das Gegenstueck zum
+# Text-Loop-Guard: er prüft den fertigen Text darauf und haengt bei Treffer
+# einen Hinweis an die Konversation, damit das Modell im Folgeturn in der
+# Sprache der Anfrage antwortet. Der Client (VS Code) merkt nichts.
+#
+# Erkannt werden CJK-Ideographen, Hiragana/Katakana und Hangul. ASCII- und
+# lateinischer Text, Kyrillisch und Griechisch bleiben unangetastet. Der
+# Schwellwert (Anteil fremder Zeichen im Text) ist hoch gewaehlt: nur wenn
+# das Modell offensichtlich in eine andere Schrift abgerutscht ist, greift
+# der Guard ein. Einzelne zitierte Fremdwörter loesen nichts aus.
+FOREIGN_CHAR_GUARD_ENABLED: bool = os.getenv(
+    "FOREIGN_CHAR_GUARD_ENABLED", "1").lower() in {"1", "true", "yes", "y", "on"}
+# Mindestanzahl fremder Zeichen im betrachteten Text.
+FOREIGN_CHAR_GUARD_MIN: int = int(os.getenv("FOREIGN_CHAR_GUARD_MIN", "8"))
+# Mindestanteil fremder Zeichen im Text (0.6 = 60 Prozent).
+FOREIGN_CHAR_GUARD_RATIO: float = float(os.getenv("FOREIGN_CHAR_GUARD_RATIO", "0.6"))
+# Textmenge im Stream-Puffer, ab der ueberhaupt geprueft wird.
+FOREIGN_CHAR_GUARD_WINDOW: int = int(
+    os.getenv("FOREIGN_CHAR_GUARD_WINDOW", "240"))
+# Max. Folgeturns mit Hinweis pro Request.
+FOREIGN_CHAR_GUARD_MAX_RETRIES: int = int(
+    os.getenv("FOREIGN_CHAR_GUARD_MAX_RETRIES", "1"))
+FOREIGN_CHAR_GUARD_NOTE: str = os.getenv(
+    "FOREIGN_CHAR_GUARD_NOTE",
+    "[Proxy-Hinweis] Deine letzte Ausgabe enthielt Schriftzeichen aus einer "
+    "fremden Schrift (chinesisch/japanisch/koreanisch): {snippet}. "
+    "Antworte AUSSERHALB von Code-Blöcken ausschließlich in der Sprache der "
+    "Anfrage und verwende lateinische Schriftzeichen. Fremde Texte nur "
+    "zitieren oder übersetzen, wenn danach gefragt wurde — dann in einem "
+    "Code-Block.")
+
+# CJK Unified Ideographs (+ Extension A, Kompatibilitaeten),
+# Hiragana/Katakana, Hangul-Silben.
+_FOREIGN_CHAR_RE = re.compile(
+    r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+    r"\u3040-\u30ff\uac00-\ud7af]"
+)
+# IDEographische Satzzeichen/Leerzeichen — Formatierung, kein Inhalt.
+_FOREIGN_PUNCT_RE = re.compile(r"[\u3000-\u303f]")
+
+
+def _find_foreign_chars(text: str) -> str:
+    """Fremde Schriftzeichen eines Textes (dedupliziert, max. 12) — oder ""."""
+    if not text:
+        return ""
+    content = _FOREIGN_PUNCT_RE.sub("", text)
+    found = _FOREIGN_CHAR_RE.findall(content)
+    if not found:
+        return ""
+    seen: List[str] = []
+    for ch in found:
+        if ch not in seen:
+            seen.append(ch)
+            if len(seen) >= 12:
+                break
+    return "".join(seen)
+
+
+def _is_foreign_heavy(text: str) -> bool:
+    """True, wenn der Text ueberwiegend aus fremden Schriftzeichen besteht.
+
+    Mindestanzahl UND Schwellwert-Anteil muessen erreicht sein: so bleibt
+    ein einzelnes zitiertes Wort (z. B. ein chinesisches Beispiel)
+    unangetastet, waehrend ein ganzer Ausrutscher in die Fremdschrift
+    erkannt wird.
+    """
+    if not text:
+        return False
+    chars = _FOREIGN_PUNCT_RE.sub("", text)
+    if not chars:
+        return False
+    foreign_count = len(_FOREIGN_CHAR_RE.findall(chars))
+    if foreign_count < max(1, FOREIGN_CHAR_GUARD_MIN):
+        return False
+    return foreign_count / len(chars) >= FOREIGN_CHAR_GUARD_RATIO
+
+
+def _foreign_guard_feed(buf: str, delta: str) -> str:
+    """Inkrementeller Fremdzeichen-Check fuer einen Stream.
+
+    Haelt den beobachteten Text (buf) und liefert bei Erkennung den
+    fremden Ausschnitt zurueck (Trigger fuer den Restart), sonst "" —
+    der Aufrufer puffert dann weiter. Der Puffer bleibt auf
+    FOREIGN_CHAR_GUARD_WINDOW Zeichen begrenzt.
+    """
+    if not FOREIGN_CHAR_GUARD_ENABLED or not delta:
+        return ""
+    new_buf = (buf + delta)[-max(1, FOREIGN_CHAR_GUARD_WINDOW):]
+    if _is_foreign_heavy(new_buf):
+        return _find_foreign_chars(new_buf)
+    return ""
+
+
+def _strip_foreign_tail(text: str) -> str:
+    """Schneidet einen trailing Abschnitt ab, der aus fremden
+    Schriftzeichen besteht. Erkannt wird eine zusammenhaengende
+    fremde Passage ab einer Mindestlaenge; der deutsche Rest davor
+    bleibt unversehrt erhalten. Einzelne zitierte Fremdtoerter loesen
+    nichts aus."""
+    if not text or not FOREIGN_CHAR_GUARD_ENABLED:
+        return text
+    window = max(1, FOREIGN_CHAR_GUARD_WINDOW)
+    tail = text[-window:] if len(text) > window else text
+    if not _FOREIGN_CHAR_RE.search(_FOREIGN_PUNCT_RE.sub("", tail)):
+        return text
+    # Laengste zusammenhaengende fremde Passage im Fenster suchen.
+    best_start = -1
+    best_len = 0
+    run_start = -1
+    run_len = 0
+    for idx, ch in enumerate(tail):
+        if _FOREIGN_CHAR_RE.match(ch):
+            if run_start < 0:
+                run_start = idx
+            run_len += 1
+        else:
+            if run_len > best_len:
+                best_len, best_start = run_len, run_start
+            run_start, run_len = -1, 0
+    if run_len > best_len:
+        best_len, best_start = run_len, run_start
+    if best_len < max(4, FOREIGN_CHAR_GUARD_MIN // 2):
+        # Kein zusammenhaengender Ausrutscher (z. B. zitiertes Einzelwort):
+        # nichts aendern.
+        return text
+    # Ab dem Anfang der fremden Passage schneiden — Satzzeichen davor
+    # bleiben am deutschen Text stehen.
+    cut = best_start
+    prefix = text[:len(text) - window] if len(text) > window else ""
+    trimmed = (prefix + tail[:cut]).rstrip()
+    return trimmed or text
+
 def _normalize_for_loop(text: str) -> str:
     """Normalisiert Text fuer den Wiederholungsvergleich: lowercase,
     Whitespace kollabiert. Zeichensetzung bleibt erhalten (Satzgrenzen)."""
@@ -1157,6 +1293,23 @@ def _apply_config_file() -> None:
     lg_hint = cfg.get("tokens", {}).get("loop_guard_hint", "")
     if lg_hint:
         LOOP_GUARD_HINT = str(lg_hint)
+
+    global FOREIGN_CHAR_GUARD_ENABLED, FOREIGN_CHAR_GUARD_MIN
+    global FOREIGN_CHAR_GUARD_RATIO, FOREIGN_CHAR_GUARD_WINDOW
+    global FOREIGN_CHAR_GUARD_MAX_RETRIES, FOREIGN_CHAR_GUARD_NOTE
+    FOREIGN_CHAR_GUARD_ENABLED = bool(cfg.get("tokens", {}).get(
+        "foreign_char_guard_enabled", FOREIGN_CHAR_GUARD_ENABLED))
+    FOREIGN_CHAR_GUARD_MIN = int(cfg.get("tokens", {}).get(
+        "foreign_char_guard_min", FOREIGN_CHAR_GUARD_MIN))
+    FOREIGN_CHAR_GUARD_RATIO = float(cfg.get("tokens", {}).get(
+        "foreign_char_guard_ratio", FOREIGN_CHAR_GUARD_RATIO))
+    FOREIGN_CHAR_GUARD_WINDOW = int(cfg.get("tokens", {}).get(
+        "foreign_char_guard_window", FOREIGN_CHAR_GUARD_WINDOW))
+    FOREIGN_CHAR_GUARD_MAX_RETRIES = int(cfg.get("tokens", {}).get(
+        "foreign_char_guard_max_retries", FOREIGN_CHAR_GUARD_MAX_RETRIES))
+    fc_note = cfg.get("tokens", {}).get("foreign_char_guard_note", "")
+    if fc_note:
+        FOREIGN_CHAR_GUARD_NOTE = str(fc_note)
 
     global READ_LOOP_THRESHOLD, READ_LOOP_INTERVENTION
     global READ_LOOP_FILE_THRESHOLD, READ_LOOP_FILE_WINDOW, READ_LOOP_FILE_KEEP
@@ -6526,6 +6679,52 @@ async def _outcome_with_loop_guard(body: Dict[str, Any], category: str,
     return outcome
 
 
+def _foreign_guard_note(snippet: str) -> str:
+    """Hinweis-Text fuer den Fremdzeichen-Guard ({snippet} einsetzen)."""
+    try:
+        return _foreign_char_guard_note().format(snippet=snippet)
+    except Exception:
+        return _foreign_char_guard_note().replace("{snippet}", snippet)
+
+
+async def _outcome_with_foreign_guard(body: Dict[str, Any], outcome: Dict[str, Any],
+                                      call: Any) -> Dict[str, Any]:
+    """Fremdzeichen-Guard fuer fertige Antworten (non-streaming und 2-Pass).
+
+    Enthaelt die Antwort uebermaessig chinesische/japanische/koreanische
+    Schriftzeichen, wird ein Hinweis an die Konversation gehaengt und das
+    Modell erneut aufgerufen — der Client sieht davon nichts. Tool-Calls
+    und Fehler-Outcomes bleiben unangetastet. Nach erschoepften Restarts
+    wird die fremde Passage aus dem Content herausgeschnitten.
+    """
+    if not _foreign_char_guard_enabled():
+        return outcome
+    for _ in range(max(0, _foreign_char_guard_max_retries())):
+        result = outcome.get("result", {}) or {}
+        if result.get("tool_calls") or outcome.get("all_failed"):
+            return outcome
+        content = result.get("content") or ""
+        if not _is_foreign_heavy(content):
+            return outcome
+        snippet = _find_foreign_chars(content)
+        msgs = body.get("messages")
+        if isinstance(msgs, list):
+            msgs.append({"role": "user", "content": _foreign_guard_note(snippet)})
+        _log(f"Fremdzeichen-Guard (non-stream): {snippet!r} erkannt — "
+             f"Re-Call mit Sprach-Hinweis")
+        outcome = await call()
+    # Restarts erschoepft (oder max_retries=0): fremde Passage am Ende
+    # herausschneiden, damit der Client keine Fremdschrift sieht.
+    result = outcome.get("result", {}) or {}
+    if not result.get("tool_calls"):
+        trimmed = _strip_foreign_tail(result.get("content") or "")
+        if trimmed != (result.get("content") or ""):
+            result["content"] = trimmed
+            _log("Fremdzeichen-Guard (non-stream): Restarts erschoepft — "
+                 "Content bereinigt")
+    return outcome
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Fallback-Orchestrierung ── Mit Fallback-Chain, Cooldown und 2 Runden
 # ═══════════════════════════════════════════════════════════════════════════
@@ -7651,6 +7850,18 @@ def _loop_guard_hint() -> str:
     return str(_tg("loop_guard_hint", LOOP_GUARD_HINT))
 
 
+def _foreign_char_guard_enabled() -> bool:
+    return bool(_tg("foreign_char_guard_enabled", FOREIGN_CHAR_GUARD_ENABLED))
+
+
+def _foreign_char_guard_max_retries() -> int:
+    return int(_tg("foreign_char_guard_max_retries", FOREIGN_CHAR_GUARD_MAX_RETRIES))
+
+
+def _foreign_char_guard_note() -> str:
+    return str(_tg("foreign_char_guard_note", FOREIGN_CHAR_GUARD_NOTE))
+
+
 def _coworker_enabled_flag() -> bool:
     return bool(_cw("enabled", COWORKER_ENABLED))
 
@@ -7960,6 +8171,11 @@ async def _handle_chat_completion(body: Dict[str, Any]) -> JSONResponse | Stream
     # einen internen Re-Call (fuer den Client unsichtbar).
     outcome = await _outcome_with_loop_guard(
         body, category, force_start_idx, use_delegation=(category == "local"))
+    # Fremdzeichen-Guard (non-streaming): bei Treffer Re-Call mit Hinweis.
+    outcome = await _outcome_with_foreign_guard(
+        body, outcome,
+        lambda: _call_model_with_fallbacks(
+            body, category, force_start_idx=force_start_idx))
     result = outcome.get("result", {})
     content = result.get("content", "") or ""
     used_model = outcome.get("used_model", active_model)
@@ -8026,9 +8242,16 @@ async def _stream_events(body: Dict[str, Any], category: str,
     # (Nur fuer Nicht-Local-Kategorien; local nutzt _stream_local_events oben.)
     # Loop-Guard: fertige Antwort wird auf Wiederholungen geprueft und bei
     # Treffer intern ein Re-Call mit Anti-Loop-Hinweis gestartet.
-    backend_task = asyncio.ensure_future(
-        _outcome_with_loop_guard(body, category, force_start_idx, use_delegation=False)
-    )
+    # Fremdzeichen-Guard (2-Pass): Nach dem Loop-Guard additional pruefen.
+    async def _guarded_call() -> Dict[str, Any]:
+        occ = await _outcome_with_loop_guard(
+            body, category, force_start_idx, use_delegation=False)
+        return await _outcome_with_foreign_guard(
+            body, occ,
+            lambda: _call_model_with_fallbacks(
+                body, category, force_start_idx=force_start_idx))
+
+    backend_task = asyncio.ensure_future(_guarded_call())
 
     try:
         # Waehrend der Backend laeuft: periodisch SSE-Keepalive senden
@@ -8882,6 +9105,14 @@ async def _stream_backend_turn(body: Dict[str, Any], category: str,
     loop_restarts_left = _loop_guard_max_restarts() if loop_mode == "restart" else 0
     loop_guard: Optional[_TextLoopGuard] = (
         _TextLoopGuard(enabled=True) if _loop_guard_enabled() else None)
+    # ── Fremdzeichen-Guard ────────────────────────────────────────────
+    # Erkennt chinesische/japanische/koreanische Schriftzeichen im laufenden
+    # Antwort-Stream. Ein Treffer bricht den Backend-Stream intern ab und
+    # haengt einen Sprach-Hinweis an die History (Folgeturn) — VS Code merkt
+    # nichts. Der abgebrochene Turn-Text wird aus state["content"] entfernt.
+    foreign_guard_enabled = FOREIGN_CHAR_GUARD_ENABLED
+    foreign_restarts_left = FOREIGN_CHAR_GUARD_MAX_RETRIES if foreign_guard_enabled else 0
+    foreign_hit_found = ""
 
     while True:
         restart_requested = False
@@ -8909,6 +9140,9 @@ async def _stream_backend_turn(body: Dict[str, Any], category: str,
         loop_hit: Optional[Dict[str, Any]] = None
         if loop_guard is not None:
             loop_guard = _TextLoopGuard(enabled=True)
+        # Fremdzeichen-Detektor: pro Turn frisch (gleiche Lebensdauer wie
+        # loop_guard/text_shield).
+        foreign_buf = ""
 
         # Prefix-Cache-Affinity: Konversationsschlüssel vor dem Turn berechnen.
         _conv_key = _conversation_key(body.get("messages", []))
@@ -9048,6 +9282,17 @@ async def _stream_backend_turn(body: Dict[str, Any], category: str,
                                 restart_requested = True
                                 restart_reason = "loop-guard"
                                 break
+                        # Fremdzeichen-Guard: pruefen, ob die Antwort in
+                        # eine Fremdschrift abgerutscht ist (Treffer =
+                        # fremder Ausschnitt als Hinweis-Text).
+                        _fb = _foreign_guard_feed(foreign_buf, c)
+                        if _fb:
+                            foreign_buf = ""
+                            foreign_hit_found = _fb
+                            restart_requested = True
+                            restart_reason = "foreign-char"
+                            break
+                        foreign_buf = c[-FOREIGN_CHAR_GUARD_WINDOW:]
                         visible = text_shield.feed(c)
                         if visible:
                             state["content"] = (state.get("content") or "") + visible
@@ -9098,6 +9343,15 @@ async def _stream_backend_turn(body: Dict[str, Any], category: str,
                                     restart_requested = True
                                     restart_reason = "loop-guard"
                                     break
+                            # Fremdzeichen-Guard auf den sichtbaren Anteil
+                            _fb = _foreign_guard_feed(foreign_buf, content_part)
+                            if _fb:
+                                foreign_buf = ""
+                                foreign_hit_found = _fb
+                                restart_requested = True
+                                restart_reason = "foreign-char"
+                                break
+                            foreign_buf = content_part[-FOREIGN_CHAR_GUARD_WINDOW:]
                             visible = text_shield.feed(content_part)
                             if visible:
                                 state["content"] = (state.get("content") or "") + visible
@@ -9156,6 +9410,32 @@ async def _stream_backend_turn(body: Dict[str, Any], category: str,
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+
+        # ── Restart-Mode: Fremdzeichen erkannt → Turn verwerfen und mit
+        #    Sprach-Hinweis neu starten (Client sieht davon nichts). ──
+        if restart_requested and restart_reason == "foreign-char":
+            if foreign_restarts_left > 0:
+                foreign_restarts_left -= 1
+                # Abgebrochene Fremdzeichen-Passage aus dem content entfernen,
+                # damit der Folgeturn sie nicht als eigene Antwort fortsetzt.
+                trimmed = _strip_foreign_tail(state.get("content") or "")
+                if trimmed != (state.get("content") or ""):
+                    state["content"] = trimmed
+                msgs = body.get("messages")
+                if isinstance(msgs, list):
+                    msgs.append({"role": "user",
+                                 "content": _foreign_guard_note(foreign_hit_found)})
+                _log(f"Fremdzeichen-Guard: {foreign_hit_found!r} erkannt — "
+                     f"Backend-Stream abgebrochen, Folgeturn mit Sprach-Hinweis "
+                     f"(Restarts uebrig={foreign_restarts_left})")
+                continue
+            # Restarts erschoepft: fremden Rest abschneiden und sauber beenden.
+            trimmed = _strip_foreign_tail(state.get("content") or "")
+            if trimmed != (state.get("content") or ""):
+                state["content"] = trimmed
+            _log("Fremdzeichen-Guard: Restarts erschoepft — Turn mit "
+                 "bereinigtem Content beendet")
+            break
 
         # ── Restart-Mode: abgebrochenen Turn mit Anti-Loop-Hinweis neu starten ──
         if restart_requested and restart_reason == "loop-guard":
