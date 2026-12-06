@@ -815,6 +815,118 @@ _FOREIGN_CHAR_RE = re.compile(
 # IDEographische Satzzeichen/Leerzeichen — Formatierung, kein Inhalt.
 _FOREIGN_PUNCT_RE = re.compile(r"[\u3000-\u303f]")
 
+# Einzelne Fremdwoerter mitten im deutschen Text ("叙事information",
+# "作者-Inserts"): ein kurzer CJK-Lauf, der an lateinische Buchstaben
+# klebt, wird als Ausrutscher entfernt. 0 = aus.
+FOREIGN_CHAR_GUARD_WORD_MIN: int = int(
+    os.getenv("FOREIGN_CHAR_GUARD_WORD_MIN", "2"))
+# Zeichen, die zurueckgehalten werden, damit ein Lauf ueber Chunk-Grenzen
+# hinweg erkannt wird (max. Fremdwort-Laenge, die noch bereinigt wird).
+FOREIGN_CHAR_GUARD_WORD_HOLD: int = int(
+    os.getenv("FOREIGN_CHAR_GUARD_WORD_HOLD", "24"))
+
+_FOREIGN_CHAR_RUN_RE = re.compile(
+    r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+    r"\u3040-\u30ff\uac00-\ud7af]+"
+)
+# Lateinische Buchstaben/Ziffern, an denen ein Fremdlauf "klebt".
+_LATIN_ALNUM_RE = re.compile(r"[0-9A-Za-z\u00c0-\u024f]")
+
+
+def _foreign_run_glue(text: str, start: int, end: int) -> Tuple[bool, bool]:
+    """Prueft, ob der Lauf text[start:end] links/rechts an lateinischen
+    Text angrenzt (rechts ggf. ueber einen Bindestrich). Genau das
+    unterscheidet einen Tippfehler-Ausrutscher von einem Zitat, das
+    sauber von Leerzeichen umgeben ist."""
+    left = bool(start > 0 and _LATIN_ALNUM_RE.match(text[start - 1]))
+    right = False
+    if end < len(text):
+        nxt = text[end]
+        if _LATIN_ALNUM_RE.match(nxt):
+            right = True
+        # Bindestrich-Bruecke: "Autor-Inserts" / "作者-Inserts"
+        elif nxt in "-–—" and end + 1 < len(text) and _LATIN_ALNUM_RE.match(text[end + 1]):
+            right = True
+    return (left, right)
+
+
+def _scrub_foreign_words(text: str, word_min: int = -1) -> str:
+    """Entfernt kurze CJK-Ausrutscher, die an lateinischen Text geklebt sind.
+
+    Ein frei stehendes Zitat ("das Wort 中国 bedeutet …") bleibt erhalten,
+    weil es von Leerzeichen umgeben ist. Nur an Buchstaben geklebte Laeufe
+    (der typische Modell-Ausrutscher mitten im Wort) werden entfernt —
+    inklusive der Bruecke "作者-Inserts" -> "Inserts"."""
+    if not text:
+        return text
+    if word_min < 0:
+        word_min = FOREIGN_CHAR_GUARD_WORD_MIN
+    if word_min <= 0:
+        return text
+    out: List[str] = []
+    last = 0
+    changed = False
+    for m in _FOREIGN_CHAR_RUN_RE.finditer(text):
+        run = m.group(0)
+        if len(run) < word_min:
+            continue
+        glued_left, glued_right = _foreign_run_glue(text, m.start(), m.end())
+        if not (glued_left or glued_right):
+            continue
+        out.append(text[last:m.start()])
+        if glued_left and glued_right:
+            # Beidseitig an Buchstaben geklebt: Worttrennung erhalten.
+            out.append(" ")
+        last = m.end()
+        # Bindestrich-Bruecke mitnehmen, damit kein "-Inserts" uebrig bleibt.
+        if (last < len(text) and text[last] in "-–—"
+                and last + 1 < len(text) and _LATIN_ALNUM_RE.match(text[last + 1])):
+            last += 1
+        changed = True
+    if not changed:
+        return text
+    out.append(text[last:])
+    return "".join(out)
+
+
+class _ForeignWordScrubber:
+    """Entfernt Fremdwort-Ausrutscher aus einem Textstrom.
+
+    Haelt die letzten FOREIGN_CHAR_GUARD_WORD_HOLD Zeichen zurueck, damit
+    ein Lauf ueber Chunk-Grenzen hinweg erkannt und entfernt werden kann.
+    Laeuft der Guard nicht (word_min <= 0), ist feed() ein Pass-Through."""
+
+    def __init__(self, word_min: Optional[int] = None,
+                 hold: Optional[int] = None) -> None:
+        self.word_min = (FOREIGN_CHAR_GUARD_WORD_MIN if word_min is None
+                         else int(word_min))
+        self.hold = max(0, FOREIGN_CHAR_GUARD_WORD_HOLD if hold is None
+                        else int(hold))
+        self.buf = ""
+
+    @property
+    def active(self) -> bool:
+        return self.word_min > 0
+
+    def feed(self, text: str) -> str:
+        if not text:
+            return ""
+        if not self.active:
+            return text
+        self.buf = _scrub_foreign_words(self.buf + text, self.word_min)
+        if len(self.buf) <= self.hold:
+            return ""
+        cut = len(self.buf) - self.hold
+        out, self.buf = self.buf[:cut], self.buf[cut:]
+        return out
+
+    def finalize(self) -> str:
+        if not self.active:
+            out, self.buf = self.buf, ""
+            return out
+        out, self.buf = _scrub_foreign_words(self.buf, self.word_min), ""
+        return out
+
 
 def _find_foreign_chars(text: str) -> str:
     """Fremde Schriftzeichen eines Textes (dedupliziert, max. 12) — oder ""."""
@@ -1297,6 +1409,7 @@ def _apply_config_file() -> None:
     global FOREIGN_CHAR_GUARD_ENABLED, FOREIGN_CHAR_GUARD_MIN
     global FOREIGN_CHAR_GUARD_RATIO, FOREIGN_CHAR_GUARD_WINDOW
     global FOREIGN_CHAR_GUARD_MAX_RETRIES, FOREIGN_CHAR_GUARD_NOTE
+    global FOREIGN_CHAR_GUARD_WORD_MIN
     FOREIGN_CHAR_GUARD_ENABLED = bool(cfg.get("tokens", {}).get(
         "foreign_char_guard_enabled", FOREIGN_CHAR_GUARD_ENABLED))
     FOREIGN_CHAR_GUARD_MIN = int(cfg.get("tokens", {}).get(
@@ -1310,6 +1423,8 @@ def _apply_config_file() -> None:
     fc_note = cfg.get("tokens", {}).get("foreign_char_guard_note", "")
     if fc_note:
         FOREIGN_CHAR_GUARD_NOTE = str(fc_note)
+    FOREIGN_CHAR_GUARD_WORD_MIN = int(cfg.get("tokens", {}).get(
+        "foreign_char_guard_word_min", FOREIGN_CHAR_GUARD_WORD_MIN))
 
     global READ_LOOP_THRESHOLD, READ_LOOP_INTERVENTION
     global READ_LOOP_FILE_THRESHOLD, READ_LOOP_FILE_WINDOW, READ_LOOP_FILE_KEEP
@@ -6691,11 +6806,12 @@ async def _outcome_with_foreign_guard(body: Dict[str, Any], outcome: Dict[str, A
                                       call: Any) -> Dict[str, Any]:
     """Fremdzeichen-Guard fuer fertige Antworten (non-streaming und 2-Pass).
 
-    Enthaelt die Antwort uebermaessig chinesische/japanische/koreanische
-    Schriftzeichen, wird ein Hinweis an die Konversation gehaengt und das
-    Modell erneut aufgerufen — der Client sieht davon nichts. Tool-Calls
-    und Fehler-Outcomes bleiben unangetastet. Nach erschoepften Restarts
-    wird die fremde Passage aus dem Content herausgeschnitten.
+    Zwei Stufen:
+      1. Ist die Antwort ueberwiegend fremdschriftlich, wird ein Hinweis an
+         die Konversation gehaengt und das Modell erneut aufgerufen — der
+         Client sieht davon nichts (Tool-Calls/Fehler bleiben unangetastet).
+      2. Kurze, an lateinischen Text geklebte CJK-Ausrutscher ("叙事info")
+         werden am Ende lokal herausgeschnitten — ohne Re-Call.
     """
     if not _foreign_char_guard_enabled():
         return outcome
@@ -6705,7 +6821,7 @@ async def _outcome_with_foreign_guard(body: Dict[str, Any], outcome: Dict[str, A
             return outcome
         content = result.get("content") or ""
         if not _is_foreign_heavy(content):
-            return outcome
+            break
         snippet = _find_foreign_chars(content)
         msgs = body.get("messages")
         if isinstance(msgs, list):
@@ -6713,15 +6829,17 @@ async def _outcome_with_foreign_guard(body: Dict[str, Any], outcome: Dict[str, A
         _log(f"Fremdzeichen-Guard (non-stream): {snippet!r} erkannt — "
              f"Re-Call mit Sprach-Hinweis")
         outcome = await call()
-    # Restarts erschoepft (oder max_retries=0): fremde Passage am Ende
-    # herausschneiden, damit der Client keine Fremdschrift sieht.
+    # Restarts erschoepft (oder kein schwerer Treffer): Wort-Ausrutscher
+    # und eine fremde Schlusspassage herausnehmen.
     result = outcome.get("result", {}) or {}
     if not result.get("tool_calls"):
-        trimmed = _strip_foreign_tail(result.get("content") or "")
-        if trimmed != (result.get("content") or ""):
-            result["content"] = trimmed
-            _log("Fremdzeichen-Guard (non-stream): Restarts erschoepft — "
-                 "Content bereinigt")
+        content = result.get("content") or ""
+        cleaned = _strip_foreign_tail(
+            _scrub_foreign_words(content, _foreign_char_guard_word_min()))
+        if cleaned != content:
+            result["content"] = cleaned
+            _log("Fremdzeichen-Guard (non-stream): Wort-Ausrutscher/"
+                 "Fremdpassage aus dem Content entfernt")
     return outcome
 
 
@@ -7860,6 +7978,10 @@ def _foreign_char_guard_max_retries() -> int:
 
 def _foreign_char_guard_note() -> str:
     return str(_tg("foreign_char_guard_note", FOREIGN_CHAR_GUARD_NOTE))
+
+
+def _foreign_char_guard_word_min() -> int:
+    return int(_tg("foreign_char_guard_word_min", FOREIGN_CHAR_GUARD_WORD_MIN))
 
 
 def _coworker_enabled_flag() -> bool:
@@ -9143,6 +9265,9 @@ async def _stream_backend_turn(body: Dict[str, Any], category: str,
         # Fremdzeichen-Detektor: pro Turn frisch (gleiche Lebensdauer wie
         # loop_guard/text_shield).
         foreign_buf = ""
+        # Entfernt kurze CJK-Ausrutscher mitten im Wort, bevor sie den
+        # Client erreichen (haelt dafuer die letzten Zeichen zurueck).
+        foreign_scrub = _ForeignWordScrubber(_foreign_char_guard_word_min())
 
         # Prefix-Cache-Affinity: Konversationsschlüssel vor dem Turn berechnen.
         _conv_key = _conversation_key(body.get("messages", []))
@@ -9293,7 +9418,7 @@ async def _stream_backend_turn(body: Dict[str, Any], category: str,
                             restart_reason = "foreign-char"
                             break
                         foreign_buf = c[-FOREIGN_CHAR_GUARD_WINDOW:]
-                        visible = text_shield.feed(c)
+                        visible = foreign_scrub.feed(text_shield.feed(c))
                         if visible:
                             state["content"] = (state.get("content") or "") + visible
                             yield _format_openai_stream_chunk(
@@ -9352,7 +9477,7 @@ async def _stream_backend_turn(body: Dict[str, Any], category: str,
                                 restart_reason = "foreign-char"
                                 break
                             foreign_buf = content_part[-FOREIGN_CHAR_GUARD_WINDOW:]
-                            visible = text_shield.feed(content_part)
+                            visible = foreign_scrub.feed(text_shield.feed(content_part))
                             if visible:
                                 state["content"] = (state.get("content") or "") + visible
                                 yield _format_openai_stream_chunk(
@@ -9375,7 +9500,7 @@ async def _stream_backend_turn(body: Dict[str, Any], category: str,
                 else:
                     # Sichtbaren Rest (angebrochener <think>-Tag oder Markup)
                     # durch den Shield — sonst ginge der Text dem Client verloren.
-                    visible = text_shield.feed(pending)
+                    visible = foreign_scrub.feed(text_shield.feed(pending))
                     if visible:
                         state["content"] = (state.get("content") or "") + visible
                         yield _format_openai_stream_chunk(
@@ -9391,6 +9516,10 @@ async def _stream_backend_turn(body: Dict[str, Any], category: str,
             if not restart_requested:
                 flushed, shield_calls = text_shield.finalize()
                 if flushed:
+                    # Auch der freigegebene Shield-Text laeuft durch den
+                    # Fremdwort-Scrubber (Reihenfolge bleibt erhalten).
+                    flushed = foreign_scrub.feed(flushed)
+                if flushed:
                     state["content"] = (state.get("content") or "") + flushed
                     yield _format_openai_stream_chunk(
                         state.get("model", category), content=flushed,
@@ -9403,6 +9532,15 @@ async def _stream_backend_turn(body: Dict[str, Any], category: str,
                          "function": tc["function"]}
                         for i, tc in enumerate(shield_calls)
                     ])
+                # Rest des Fremdwort-Scrubbers nachliefern (Hold-Back).
+                tail_visible = foreign_scrub.finalize()
+                if tail_visible:
+                    state["content"] = (state.get("content") or "") + tail_visible
+                    yield _format_openai_stream_chunk(
+                        state.get("model", category), content=tail_visible,
+                        include_role=not state.get("role_sent"),
+                        chunk_id=state.get("stream_id"))
+                    state["role_sent"] = True
         finally:
             if not task.done():
                 task.cancel()

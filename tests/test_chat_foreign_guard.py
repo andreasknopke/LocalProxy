@@ -169,11 +169,12 @@ def test_guard_rewind_preserves_clean_prefix(monkeypatch):
     _install(monkeypatch, [r1, r2])
     chat = _chat()
     events = asyncio.run(_run(chat, _fg()))
-    # Vorne-Midden muessen erhalten bleiben; nur der CJK-Chunk weg.
-    contents = [e.get("content", "") for e in events if "content" in e]
-    rew = next(e for e in events if "rewind" in e)["rewind"]
-    assert rew == 1
-    assert contents[0].startswith("Vorne")
+    # Sauberer Prefix bleibt sichtbar; der fremde Lauf wird entweder per
+    # Rewind zurueckgerissen oder war noch im Hold-Back-Puffer und wurde
+    # nie gesendet.
+    contents = "".join(e.get("content", "") for e in events if "content" in e)
+    assert contents.startswith("Vorne")
+    assert CJK not in contents
 
 
 def test_guard_gives_up_and_keeps_cleaned_content(monkeypatch):
@@ -205,6 +206,19 @@ def test_guard_disabled_passes_through(monkeypatch):
     assert len(fc.payloads) == 1
     persisted = [m for m in chat["messages"] if m["role"] == "assistant"]
     assert persisted and CJK in persisted[-1]["content"]
+
+
+def test_chat_scrubs_glued_word_without_restart(monkeypatch):
+    """Kurzer angeklebter CJK-Ausrutscher: lokal entfernt, kein Restart."""
+    r1 = _sse_round(["Die Figur叙事Katie wirkt ", "unfertig."])
+    fc = _install(monkeypatch, [r1])
+    chat = _chat()
+    events = asyncio.run(_run(chat, _fg()))
+    contents = "".join(e.get("content", "") for e in events if "content" in e)
+    assert "叙" not in contents and "事" not in contents
+    assert "Die Figur Katie wirkt unfertig." in contents
+    assert not [e for e in events if "rewind" in e]
+    assert len(fc.payloads) == 1
 
 
 def test_final_summarize_block_guarded(monkeypatch):
@@ -259,6 +273,19 @@ def test_end_to_end_chat_stream_endpoint_rewind(monkeypatch, tmp_path):
         r = client.post("/api/chat/stream", json={
             "session": chat_id, "content": "frage", "model": "local"})
         assert r.status_code == 200, r.text
-        body = r.text
-        assert '"rewind"' in body
-        assert CLEAN in body
+        contents = []
+        for line in r.text.splitlines():
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if not payload or payload == "[DONE]":
+                continue
+            try:
+                ev = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            if ev.get("content"):
+                contents.append(ev["content"])
+        joined = "".join(contents)
+        assert CJK not in joined
+        assert CLEAN in joined

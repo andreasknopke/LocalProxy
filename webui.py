@@ -437,6 +437,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "foreign_char_guard_ratio": 0.6,
         "foreign_char_guard_window": 240,
         "foreign_char_guard_max_retries": 1,
+        "foreign_char_guard_word_min": 2,
         "foreign_char_guard_note": "",
         "coworker": {
             "enabled": True,
@@ -1834,6 +1835,11 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
         <input type="number" id="foreign_char_guard_max_retries" min="0" max="5">
       </div>
       <div class="form-group">
+        <label>Fremdwort-Bereinigung (Mindestlaenge, 0=aus)</label>
+        <input type="number" id="foreign_char_guard_word_min" min="0" max="20">
+        <div class="hint">Entfernt kurze CJK-Ausrutscher mitten im Wort, z. B. „叙事information" → „information". Frei stehende Zitate bleiben erhalten. 0 = aus.</div>
+      </div>
+      <div class="form-group">
         <label>Sprach-Hinweis (optional)</label>
         <textarea id="foreign_char_guard_note" rows="3" placeholder="Leer = Standardtext. Platzhalter {snippet} = erkannte Fremdzeichen."></textarea>
       </div>
@@ -2497,6 +2503,7 @@ async function loadConfig() {
     document.getElementById('foreign_char_guard_ratio').value = tk.foreign_char_guard_ratio != null ? tk.foreign_char_guard_ratio : 0.6;
     document.getElementById('foreign_char_guard_window').value = tk.foreign_char_guard_window != null ? tk.foreign_char_guard_window : 240;
     document.getElementById('foreign_char_guard_max_retries').value = tk.foreign_char_guard_max_retries != null ? tk.foreign_char_guard_max_retries : 1;
+    document.getElementById('foreign_char_guard_word_min').value = tk.foreign_char_guard_word_min != null ? tk.foreign_char_guard_word_min : 2;
     document.getElementById('foreign_char_guard_note').value = tk.foreign_char_guard_note || '';
     const ls = tk.local_sampling || {};
     document.getElementById('local_temperature').value = ls.temperature != null ? ls.temperature : 0.7;
@@ -2653,6 +2660,7 @@ async function saveConfig() {
     foreign_char_guard_ratio: parseFloat(document.getElementById('foreign_char_guard_ratio')?.value) || 0.6,
     foreign_char_guard_window: parseInt(document.getElementById('foreign_char_guard_window')?.value) || 240,
     foreign_char_guard_max_retries: parseInt(document.getElementById('foreign_char_guard_max_retries')?.value) || 1,
+    foreign_char_guard_word_min: (v => Number.isFinite(v) && v >= 0 ? v : 2)(parseInt(document.getElementById('foreign_char_guard_word_min')?.value, 10)),
     foreign_char_guard_note: document.getElementById('foreign_char_guard_note')?.value || '',
     coworker: {
       enabled: document.getElementById('coworker_enabled')?.checked ?? true,
@@ -4280,27 +4288,22 @@ def _chat_fg_cfg(fg_tokens: Optional[Dict[str, Any]]) -> Dict[str, Any]:
                             getattr(mod, "FOREIGN_CHAR_GUARD_WINDOW", 240))),
         "max_retries": int(_pick("foreign_char_guard_max_retries",
                                   getattr(mod, "FOREIGN_CHAR_GUARD_MAX_RETRIES", 1))),
+        "word_min": int(_pick("foreign_char_guard_word_min",
+                               getattr(mod, "FOREIGN_CHAR_GUARD_WORD_MIN", 2))),
         "note": str(_pick("foreign_char_guard_note",
                           getattr(mod, "FOREIGN_CHAR_GUARD_NOTE", "")) or ""),
     }
 
 
-def _chat_foreign_scan(content_parts: List[str], fg: Dict[str, Any]) -> Tuple[bool, str, int]:
-    """Scannt die bislang gestreamten Content-Teile auf Fremdzeichen.
+def _chat_foreign_heavy(text: str, fg: Dict[str, Any]) -> str:
+    """True-Fall des Guards: ueberwiegend Fremdschrift im Text?
 
-    Liefert (Treffer, fremderAusschnitt, absoluteStartpositionDesLaufs).
-    Gesucht wird der laengste zusammenhaengende fremde Lauf im letzten
-    Fenstersegment; ein Treffer gilt erst ab einer Mindestanzahl an
-    Fremdzeichen UND einer Mindest-Ratio. Der Aufrufer entscheidet
-    selbst, was er zurueckschneidet.
-    """
-    if not fg.get("enabled"):
-        return (False, "", -1)
+    Liefert den erkannten fremden Ausschnitt (fuer den Hinweis-Text) oder
+    "". Gleiche Semantik wie der Proxy-Guard (Mindestanzahl + Anteil)."""
+    if not fg.get("enabled") or not text:
+        return ""
     window = max(1, int(fg.get("window", 240)))
-    text = "".join(content_parts)
     probe = text[-window:]
-    if not probe:
-        return (False, "", -1)
     import re as _re
     foreign_re = _re.compile(
         "[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
@@ -4309,13 +4312,13 @@ def _chat_foreign_scan(content_parts: List[str], fg: Dict[str, Any]) -> Tuple[bo
     chars = [ch for ch in probe
              if not foreign_punct.match(ch) and not ch.isspace()]
     if not chars:
-        return (False, "", -1)
+        return ""
     fc = sum(1 for ch in chars if foreign_re.match(ch))
     min_need = max(1, int(fg.get("min", 8)))
     if fc < min_need:
-        return (False, "", -1)
+        return ""
     if fc / len(chars) < float(fg.get("ratio", 0.6)):
-        return (False, "", -1)
+        return ""
     best_len = best_start = -1
     cur_len = cur_start = -1
     for i, ch in enumerate(probe):
@@ -4329,9 +4332,42 @@ def _chat_foreign_scan(content_parts: List[str], fg: Dict[str, Any]) -> Tuple[bo
         else:
             cur_len = -1
     if best_len < max(4, min_need // 2):
+        return ""
+    return probe[best_start:best_start + best_len]
+
+
+def _chat_foreign_scan(content_parts: List[str], fg: Dict[str, Any]) -> Tuple[bool, str, int]:
+    """Sucht den laengsten fremden Lauf im bereits gesendeten Text.
+
+    Liefert (Treffer, Ausschnitt, absoluteStartposition). Wird beim
+    Restart benutzt, um zu bestimmen, wie viele bereits gestreamte
+    Chunks zurueckgerissen werden muessen."""
+    text = "".join(content_parts)
+    snippet = _chat_foreign_heavy(text, fg)
+    if not snippet:
         return (False, "", -1)
-    snippet = probe[best_start:best_start + best_len]
-    return (True, snippet, len(text) - len(probe) + best_start)
+    pos = text.rfind(snippet)
+    return (True, snippet, pos if pos >= 0 else -1)
+
+
+def _chat_word_scrubber(fg: Dict[str, Any]):
+    """Fremdwort-Scrubber (aus dem Proxy-Modul) fuer den Chat-Stream.
+
+    Gibt None zurueck, wenn die Wort-Bereinigung aus ist. Der Scrubber
+    entfernt kurze an lateinischen Text geklebte CJK-Ausrutscher und
+    haelt dafuer die letzten Zeichen zurueck (finalize() am Rundenende).
+    """
+    try:
+        wm = int(fg.get("word_min", 0) or 0)
+    except (TypeError, ValueError):
+        wm = 0
+    if wm <= 0 or not fg.get("enabled", True):
+        return None
+    mod = _resolve_live_proxy_module()
+    scrub_cls = getattr(mod, "_ForeignWordScrubber", None)
+    if scrub_cls is None:
+        return None
+    return scrub_cls(word_min=wm)
 
 
 def _chat_foreign_hint_text(snippet: str, fg: Dict[str, Any]) -> str:
@@ -4426,6 +4462,15 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
                         foreign_snippet = ""
                         foreign_run_start = -1
                         done_round = False
+                        # Rohtext (ungekuerzt) fuer die Erkennung: der
+                        # Scrubber haelt Zeichen zurueck, die muessen aber
+                        # mitgeprueft werden.
+                        raw_tail = ""
+                        _fg_window = max(1, int(fg_cfg.get("window", 240)))
+                        # Entfernt kurze CJK-Ausrutscher mitten im Wort
+                        # (z. B. "叙事information"), bevor sie zum Client
+                        # gehen; haelt dafuer die letzten Zeichen zurueck.
+                        round_scrub = _chat_word_scrubber(fg_cfg)
                         async for raw_bytes in r.aiter_raw():
                             buf += raw_bytes.decode("utf-8", errors="replace")
                             while "\n" in buf:
@@ -4445,18 +4490,22 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
                                 c = delta.get("content")
                                 rc = delta.get("reasoning_content")
                                 if isinstance(c, str) and c:
-                                    content_parts.append(c)
-                                    yields_round += 1
-                                    chunk_ends.append(sum(len(x) for x in content_parts))
+                                    raw_tail = (raw_tail + c)[-_fg_window:]
+                                    emit = (round_scrub.feed(c)
+                                            if round_scrub is not None else c)
+                                    if emit:
+                                        content_parts.append(emit)
+                                        yields_round += 1
+                                        chunk_ends.append(
+                                            sum(len(x) for x in content_parts))
                                     if fg_cfg.get("enabled") and fg_restarts_left > 0:
-                                        _hit, _snap, _rs = _chat_foreign_scan(
-                                            content_parts, fg_cfg)
-                                        if _hit:
+                                        _snap = _chat_foreign_heavy(raw_tail, fg_cfg)
+                                        if _snap:
                                             foreign_restart = True
                                             foreign_snippet = _snap
-                                            foreign_run_start = _rs
                                             break
-                                    yield {"content": c}
+                                    if emit:
+                                        yield {"content": emit}
                                 elif isinstance(rc, str) and rc:
                                     reasoning_parts.append(rc)
                                     yield {"reasoning": rc}
@@ -4473,26 +4522,37 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
                                         acc["args"] += fn["arguments"]
                             if foreign_restart or done_round:
                                 break
+                        # Rest des Scrubbers nachliefern (Hold-Back), sofern
+                        # die Runde nicht ohnehin verworfen wird.
+                        if not foreign_restart and round_scrub is not None:
+                            _tail = round_scrub.finalize()
+                            if _tail:
+                                content_parts.append(_tail)
+                                yields_round += 1
+                                chunk_ends.append(
+                                    sum(len(x) for x in content_parts))
+                                yield {"content": _tail}
                 except Exception as exc:
                     _log(f"Chat-Agent Stream-Fehler (Runde {round_no + 1}): {exc}")
                     yield {"error": str(exc)}
                     return
 
                 if foreign_restart:
-                    # Fremden Lauf von foreign_run_start an verwerfen: alle
-                    # gelieferten Chunks mit Offset-Ende > run_start sind
-                    # betroffen. content_parts auf den sauberen Prefix
-                    # kürzen, Frontend per Rewind-Event zurückreißen.
+                    # Wie viel wurde bereits gesendet? Nur das, was der
+                    # Nutzer schon sieht, muss zurueckgerissen werden.
                     fg_restarts_left -= 1
                     window = int(fg_cfg.get("window", 240))
-                    keep_ends = [e for e in chunk_ends
-                                 if e <= foreign_run_start]
-                    keep_n = len(keep_ends)
+                    _hit_sent, _snap_sent, _rs_sent = _chat_foreign_scan(
+                        content_parts, fg_cfg)
+                    if _hit_sent:
+                        keep_n = len([e for e in chunk_ends if e <= _rs_sent])
+                    else:
+                        keep_n = yields_round
                     keep_text = "".join(content_parts[:keep_n])
                     if len(keep_text) > window:
                         keep_text = keep_text[-window:]
                     content_parts[:] = [keep_text] if keep_text else []
-                    if keep_n and keep_n < yields_round:
+                    if keep_n < yields_round:
                         yield {"rewind": yields_round - keep_n}
                     yield {"status": "Fremdzeichen erkannt — Antwort wird neu formuliert…"}
                     messages.append({
@@ -4581,6 +4641,9 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
                     foreign_snippet = ""
                     foreign_run_start = -1
                     done_round = False
+                    raw_tail = ""
+                    _fg_window = max(1, int(fg_cfg.get("window", 240)))
+                    round_scrub = _chat_word_scrubber(fg_cfg)
                     async with hc.stream("POST", url, json=payload, headers=headers) as r:
                         if r.status_code != 200:
                             err = (await r.aread()).decode("utf-8", errors="replace")[:400]
@@ -4606,30 +4669,43 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
                                 c = delta.get("content")
                                 rc = delta.get("reasoning_content")
                                 if isinstance(c, str) and c:
-                                    content_parts.append(c)
-                                    yields_round += 1
-                                    chunk_ends.append(
-                                        sum(len(x) for x in content_parts))
+                                    raw_tail = (raw_tail + c)[-_fg_window:]
+                                    emit = (round_scrub.feed(c)
+                                            if round_scrub is not None else c)
+                                    if emit:
+                                        content_parts.append(emit)
+                                        yields_round += 1
+                                        chunk_ends.append(
+                                            sum(len(x) for x in content_parts))
                                     if (fg_cfg.get("enabled")
                                             and _fg_final_left > 0):
-                                        _hit, _snap, _rs = _chat_foreign_scan(
-                                            content_parts, fg_cfg)
-                                        if _hit:
+                                        _snap = _chat_foreign_heavy(
+                                            raw_tail, fg_cfg)
+                                        if _snap:
                                             foreign_restart = True
                                             foreign_snippet = _snap
-                                            foreign_run_start = _rs
                                             break
-                                    yield {"content": c}
+                                    if emit:
+                                        yield {"content": emit}
                                 elif isinstance(rc, str) and rc:
                                     yield {"reasoning": rc}
                             if foreign_restart or done_round:
                                 break
+                        if not foreign_restart and round_scrub is not None:
+                            _tail = round_scrub.finalize()
+                            if _tail:
+                                content_parts.append(_tail)
+                                yields_round += 1
+                                chunk_ends.append(
+                                    sum(len(x) for x in content_parts))
+                                yield {"content": _tail}
                     if foreign_restart:
                         _fg_final_left -= 1
                         window = int(fg_cfg.get("window", 240))
-                        keep_ends = [e for e in chunk_ends
-                                     if e <= foreign_run_start]
-                        keep_n = len(keep_ends)
+                        _hit_sent, _snap_sent, _rs_sent = _chat_foreign_scan(
+                            content_parts, fg_cfg)
+                        keep_n = (len([e for e in chunk_ends if e <= _rs_sent])
+                                  if _hit_sent else yields_round)
                         keep_text = "".join(content_parts[:keep_n])
                         if len(keep_text) > window:
                             keep_text = keep_text[-window:]
@@ -4927,6 +5003,8 @@ def _register_chat_routes(webapp: FastAPI) -> None:
                 "foreign_char_guard_window", 240)),
             "foreign_char_guard_max_retries": int(_fg_tok_src.get(
                 "foreign_char_guard_max_retries", 1)),
+            "foreign_char_guard_word_min": int(_fg_tok_src.get(
+                "foreign_char_guard_word_min", 2)),
             "foreign_char_guard_note": str(_fg_tok_src.get(
                 "foreign_char_guard_note", "") or ""),
         }

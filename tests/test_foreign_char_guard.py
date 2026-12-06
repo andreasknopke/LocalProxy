@@ -10,6 +10,7 @@ Testet:
 """
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
@@ -184,6 +185,48 @@ def test_backend_turn_foreign_guard_restarts(monkeypatch):
     assert "Endlich Antwort" in joined
 
 
+def test_backend_turn_scrubs_glued_word(monkeypatch):
+    """Ein einzelner angeklebter CJK-Ausrutscher wird im Stream entfernt,
+    ohne den Turn neu zu starten."""
+    monkeypatch.setattr(proxy, "FOREIGN_CHAR_GUARD_ENABLED", True)
+    monkeypatch.setattr(proxy, "FOREIGN_CHAR_GUARD_WORD_MIN", 2)
+    monkeypatch.setattr(proxy, "FOREIGN_CHAR_GUARD_MIN", 8)
+    monkeypatch.setattr(proxy, "FOREIGN_CHAR_GUARD_RATIO", 0.6)
+    calls = {"n": 0}
+
+    async def fake_single(body, category, def_idx, force_no_thinking=False, inject_hindsight=True):
+        calls["n"] += 1
+        for piece in ["Das ist ", "叙", "事Text", " und so weiter."]:
+            yield {"type": "chunk", "choice": {"delta": {"content": piece},
+                                                "finish_reason": None}}
+        yield {"type": "chunk", "choice": {"delta": {}, "finish_reason": "stop"}}
+        yield {"type": "done"}
+
+    monkeypatch.setattr(proxy, "_stream_single_model_events", fake_single)
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+    state: Dict[str, Any] = {"stream_id": "s", "role_sent": False}
+    sse = _collect_sse(proxy._stream_backend_turn(body, "local", None, state))
+
+    assert calls["n"] == 1, "kein Restart bei einem einzelnen Wort-Ausrutscher"
+    visible = ""
+    for line in sse:
+        for part in line.splitlines():
+            if not part.startswith("data:"):
+                continue
+            payload = part[5:].strip()
+            if not payload or payload == "[DONE]":
+                continue
+            try:
+                ev = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            delta = ((ev.get("choices") or [{}])[0]).get("delta") or {}
+            if delta.get("content"):
+                visible += delta["content"]
+    assert "叙" not in visible and "事" not in visible
+    assert "Das ist Text und so weiter." in visible
+
+
 def test_backend_turn_foreign_guard_disabled(monkeypatch):
     monkeypatch.setattr(proxy, "FOREIGN_CHAR_GUARD_ENABLED", False)
 
@@ -334,3 +377,80 @@ def test_outcome_with_foreign_guard_disabled(monkeypatch):
     result = asyncio.run(
         proxy._outcome_with_foreign_guard(body, outcome, fake_call))
     assert result is outcome
+
+# ── 5) Fremdwort-Bereinigung (kurze, ankeklebte CJK-Ausrutscher) ──────────
+
+def test_scrub_removes_glued_chinese_word():
+    """'叙事information' → 'information' (Ausrutscher mitten im Wort)."""
+    assert proxy._scrub_foreign_words("Das ist叙事information weg.") == \
+        "Das ist information weg."
+
+
+def test_scrub_keeps_word_separation():
+    """Beidseitig geklebt: Worttrennung bleibt erhalten."""
+    assert proxy._scrub_foreign_words("Das ist叙事Text.") == "Das ist Text."
+
+
+def test_scrub_removes_hyphen_bridge():
+    """'作者-Inserts' → 'Inserts' (kein haengender Bindestrich)."""
+    assert proxy._scrub_foreign_words("Gelegentliche作者-Inserts hier.") == \
+        "Gelegentliche Inserts hier."
+
+
+def test_scrub_keeps_standalone_citation():
+    """Frei stehendes Zitat bleibt erhalten (Leerzeichen beidseitig)."""
+    text = "Das Wort 中国 bedeutet China."
+    assert proxy._scrub_foreign_words(text) == text
+
+
+def test_scrub_respects_word_min():
+    """Laeufe unterhalb der Mindestlaenge bleiben unangetastet."""
+    assert proxy._scrub_foreign_words("abc中xyz", word_min=2) == "abc中xyz"
+    assert proxy._scrub_foreign_words("abc中xyz", word_min=1) == "abc xyz"
+
+
+def test_scrub_disabled():
+    text = "Das ist叙事Text."
+    assert proxy._scrub_foreign_words(text, word_min=0) == text
+
+
+def test_scrubber_stream_removes_split_run():
+    """Ein Lauf, der ueber Chunk-Grenzen verteilt ankommt, wird entfernt."""
+    sc = proxy._ForeignWordScrubber(word_min=2, hold=6)
+    out = ""
+    for part in ["Der Satz ist ", "叙", "事Text", " und weiter."]:
+        out += sc.feed(part)
+    out += sc.finalize()
+    assert out == "Der Satz ist Text und weiter."
+
+
+def test_scrubber_passthrough_when_disabled():
+    sc = proxy._ForeignWordScrubber(word_min=0)
+    assert sc.feed("Hallo ") == "Hallo "
+    assert sc.feed("Welt") == "Welt"
+    assert sc.finalize() == ""
+
+
+def test_scrubber_finalize_flushes_rest():
+    sc = proxy._ForeignWordScrubber(word_min=2, hold=50)
+    assert sc.feed("Kurzer Text") == ""
+    assert sc.finalize() == "Kurzer Text"
+
+
+def test_outcome_guard_scrubs_glued_word(monkeypatch):
+    """Non-Streaming: Wort-Ausrutscher wird lokal entfernt (kein Re-Call)."""
+    monkeypatch.setattr(proxy, "FOREIGN_CHAR_GUARD_ENABLED", True)
+    monkeypatch.setattr(proxy, "FOREIGN_CHAR_GUARD_WORD_MIN", 2)
+    calls = {"n": 0}
+
+    async def fake_call():
+        calls["n"] += 1
+        return {"all_failed": False, "result": {"content": "x"}, "used_model": "m"}
+
+    body = {"messages": [{"role": "user", "content": "frage"}]}
+    outcome = {"all_failed": False,
+               "result": {"content": "Das ist叙事Text."}, "used_model": "m"}
+    result = asyncio.run(
+        proxy._outcome_with_foreign_guard(body, outcome, fake_call))
+    assert calls["n"] == 0
+    assert result["result"]["content"] == "Das ist Text."
