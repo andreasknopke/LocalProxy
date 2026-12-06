@@ -3160,6 +3160,7 @@ async function chatSend() {
   CHAT.files = []; chatRenderAttachments();
   input.value = ''; chatAutoGrow(input);
   let full = ''; let reasoning = ''; let gotError = false; let lastStatus = null;
+  const chunkStack = [];  // for rewind: one entry per content chunk sent
   const paint = () => {
     let html = '';
     if (lastStatus && !full) html += '<div class="tool-progress">' + chatFormat(lastStatus) + '</div>';
@@ -3196,7 +3197,8 @@ async function chatSend() {
             if (d === '[DONE]') continue;
             let j; try { j = JSON.parse(d); } catch (e) { continue; }
             if (j.error) { gotError = true; full = full || ('[Fehler] ' + j.error); asstBody.innerHTML = '<span style="color:var(--danger)">' + chatFormat(full) + '</span>'; chatStatus('Backend-Fehler.', true); }
-            else if (j.content) { full += j.content; lastStatus = null; paint(); }
+            else if (j.content) { full += j.content; chunkStack.push(j.content); lastStatus = null; paint(); }
+            else if (j.rewind) { const n = Number(j.rewind) || 0; for (let i = 0; i < n && chunkStack.length; i++) chunkStack.pop(); full = chunkStack.join(''); paint(); }
             else if (j.reasoning) { reasoning += j.reasoning; paint(); }
             else if (j.status) { lastStatus = j.status; chatStatus(j.status); paint(); }
           }
@@ -4257,15 +4259,110 @@ def _chat_tool_system_hint(enabled_names: List[str], cfg: Dict[str, Any]) -> str
     )
 
 
+def _chat_fg_cfg(fg_tokens: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Fremdzeichen-Guard-Konfiguration fuer den Chat-Modul-Loop.
+
+    Werte kommen aus den WebUI-Einstellungen (fg_tokens); fuehlt sich
+    etwas wird auf den Proxy-Wert des lebenden Moduls zurueckgefallen.
+    """
+    mod = _resolve_live_proxy_module()
+    def _pick(key: str, fallback: Any) -> Any:
+        v = (fg_tokens or {}).get(key)
+        return fallback if v is None else v
+    return {
+        "enabled": bool(_pick("foreign_char_guard_enabled",
+                              getattr(mod, "FOREIGN_CHAR_GUARD_ENABLED", True))),
+        "min": int(_pick("foreign_char_guard_min",
+                         getattr(mod, "FOREIGN_CHAR_GUARD_MIN", 8))),
+        "ratio": float(_pick("foreign_char_guard_ratio",
+                             getattr(mod, "FOREIGN_CHAR_GUARD_RATIO", 0.6))),
+        "window": int(_pick("foreign_char_guard_window",
+                            getattr(mod, "FOREIGN_CHAR_GUARD_WINDOW", 240))),
+        "max_retries": int(_pick("foreign_char_guard_max_retries",
+                                  getattr(mod, "FOREIGN_CHAR_GUARD_MAX_RETRIES", 1))),
+        "note": str(_pick("foreign_char_guard_note",
+                          getattr(mod, "FOREIGN_CHAR_GUARD_NOTE", "")) or ""),
+    }
+
+
+def _chat_foreign_scan(content_parts: List[str], fg: Dict[str, Any]) -> Tuple[bool, str, int]:
+    """Scannt die bislang gestreamten Content-Teile auf Fremdzeichen.
+
+    Liefert (Treffer, fremderAusschnitt, absoluteStartpositionDesLaufs).
+    Gesucht wird der laengste zusammenhaengende fremde Lauf im letzten
+    Fenstersegment; ein Treffer gilt erst ab einer Mindestanzahl an
+    Fremdzeichen UND einer Mindest-Ratio. Der Aufrufer entscheidet
+    selbst, was er zurueckschneidet.
+    """
+    if not fg.get("enabled"):
+        return (False, "", -1)
+    window = max(1, int(fg.get("window", 240)))
+    text = "".join(content_parts)
+    probe = text[-window:]
+    if not probe:
+        return (False, "", -1)
+    import re as _re
+    foreign_re = _re.compile(
+        "[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+        "\u3040-\u30ff\uac00-\ud7af]")
+    foreign_punct = _re.compile("[\u3000-\u303f]")
+    chars = [ch for ch in probe
+             if not foreign_punct.match(ch) and not ch.isspace()]
+    if not chars:
+        return (False, "", -1)
+    fc = sum(1 for ch in chars if foreign_re.match(ch))
+    min_need = max(1, int(fg.get("min", 8)))
+    if fc < min_need:
+        return (False, "", -1)
+    if fc / len(chars) < float(fg.get("ratio", 0.6)):
+        return (False, "", -1)
+    best_len = best_start = -1
+    cur_len = cur_start = -1
+    for i, ch in enumerate(probe):
+        if foreign_re.match(ch):
+            if cur_len < 0:
+                cur_start = i
+            cur_len += 1
+            if cur_len > best_len:
+                best_len = cur_len
+                best_start = cur_start
+        else:
+            cur_len = -1
+    if best_len < max(4, min_need // 2):
+        return (False, "", -1)
+    snippet = probe[best_start:best_start + best_len]
+    return (True, snippet, len(text) - len(probe) + best_start)
+
+
+def _chat_foreign_hint_text(snippet: str, fg: Dict[str, Any]) -> str:
+    """Hinweis-Nachricht fuer den Chat-Fremdzeichen-Guard."""
+    note = str(fg.get("note") or "").strip()
+    if not note:
+        note = ("Deine letzte Antwort enthaelt uebermaessig chinesische/"
+                "japanische/koreanische Schriftzeichen ({snippet}). "
+                "Antworte ausschliesslich auf Deutsch — kein CJK-Text.")
+    try:
+        return note.format(snippet=snippet)
+    except Exception:
+        return note.replace("{snippet}", snippet)
+
+
 async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
-                           headers: Dict[str, str], model: str, chat: Dict[str, Any]):
+                           headers: Dict[str, str], model: str, chat: Dict[str, Any],
+                           fg_tokens: Optional[Dict[str, Any]] = None):
     """Generischer Chat-Agenten-Loop mit LIVE-Streaming: jede Runde streamt der
     Proxy token-fuer-token durch ({'content': ...}/{'reasoning': ...}), waehrend
     tool_calls parallel akkumuliert werden. Am Rundenende werden ausfuehrbare
     Tool-Calls serverseitig ausgefuehrt; ihre Ergebnisse kommen als role:"tool"-
     Nachrichten zurueck und es geht eine Runde weiter — bis das Modell antwortet
     oder CHAT_TOOL_MAX_ROUNDS greift. Yields SSE-Events: {'status', 'content',
-    'reasoning', 'error'}."""
+    'reasoning', 'error'}.
+
+    `fg_tokens`: Fremdzeichen-Guard-Einstellungen (WebUI-Ebene). Enthaelt
+    eine Runde uebermaessig CJK-Zeichen, wird der Turn intern abgebrochen,
+    der fremde Anhang verworfen und die Runde mit einem Sprach-Hinweis neu
+    gestartet — bereits gestreamte Fremdzeichen-Chunks werden vor dem
+    Weiterstellen zurueckgerissen (Event-Rewind)."""
     ctx = ToolContext(str(chat.get("id") or ""))
     stored_sessions = chat.get("opencode_sessions") or {}
     if isinstance(stored_sessions, dict):
@@ -4295,10 +4392,17 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
     else:
         messages.insert(0, {"role": "system", "content": hint})
 
+    # Fremdzeichen-Guard (Chat-Modul): Restarts pro Turn und die
+    # Konfiguration aus den WebUI-Einstellungen (fg_tokens).
+    fg_cfg = _chat_fg_cfg(fg_tokens)
+    fg_restarts_left = int(fg_cfg.get("max_retries", 1)) if fg_cfg.get("enabled") else 0
+
     async with httpx.AsyncClient(timeout=httpx.Timeout(1800.0, connect=15.0)) as hc:
         try:
             final_content = ""
-            for round_no in range(CHAT_TOOL_MAX_ROUNDS):
+            round_no = 0
+            while round_no < CHAT_TOOL_MAX_ROUNDS + max(0, int(fg_cfg.get("max_retries", 1))):
+                round_no += 1
                 payload = {"model": model, "messages": messages, "stream": True,
                            "tools": tools, "tool_choice": "auto"}
                 content_parts: List[str] = []
@@ -4311,6 +4415,17 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
                             yield {"error": f"Backend HTTP {r.status_code}: {err}"}
                             return
                         buf = ""
+                        # Fremdzeichen-Guard: pro weitergeleitetem Content-
+                        # Chunk wird die Offset-Grenze mitgezaehlt. Bei
+                        # einem Treffer wird der fremde Lauf verworfen und
+                        # ein Rewind-Event mit der Anzahl zurueckzurissender
+                        # Chunks gesendet.
+                        yields_round: int = 0
+                        chunk_ends: List[int] = []
+                        foreign_restart = False
+                        foreign_snippet = ""
+                        foreign_run_start = -1
+                        done_round = False
                         async for raw_bytes in r.aiter_raw():
                             buf += raw_bytes.decode("utf-8", errors="replace")
                             while "\n" in buf:
@@ -4320,6 +4435,7 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
                                     continue
                                 data_s = line[5:].strip()
                                 if data_s == "[DONE]":
+                                    done_round = True
                                     break
                                 try:
                                     chunk = json.loads(data_s)
@@ -4330,6 +4446,16 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
                                 rc = delta.get("reasoning_content")
                                 if isinstance(c, str) and c:
                                     content_parts.append(c)
+                                    yields_round += 1
+                                    chunk_ends.append(sum(len(x) for x in content_parts))
+                                    if fg_cfg.get("enabled") and fg_restarts_left > 0:
+                                        _hit, _snap, _rs = _chat_foreign_scan(
+                                            content_parts, fg_cfg)
+                                        if _hit:
+                                            foreign_restart = True
+                                            foreign_snippet = _snap
+                                            foreign_run_start = _rs
+                                            break
                                     yield {"content": c}
                                 elif isinstance(rc, str) and rc:
                                     reasoning_parts.append(rc)
@@ -4345,16 +4471,60 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
                                         acc["name"] += fn["name"]
                                     if fn.get("arguments"):
                                         acc["args"] += fn["arguments"]
+                            if foreign_restart or done_round:
+                                break
                 except Exception as exc:
                     _log(f"Chat-Agent Stream-Fehler (Runde {round_no + 1}): {exc}")
                     yield {"error": str(exc)}
                     return
 
+                if foreign_restart:
+                    # Fremden Lauf von foreign_run_start an verwerfen: alle
+                    # gelieferten Chunks mit Offset-Ende > run_start sind
+                    # betroffen. content_parts auf den sauberen Prefix
+                    # kürzen, Frontend per Rewind-Event zurückreißen.
+                    fg_restarts_left -= 1
+                    window = int(fg_cfg.get("window", 240))
+                    keep_ends = [e for e in chunk_ends
+                                 if e <= foreign_run_start]
+                    keep_n = len(keep_ends)
+                    keep_text = "".join(content_parts[:keep_n])
+                    if len(keep_text) > window:
+                        keep_text = keep_text[-window:]
+                    content_parts[:] = [keep_text] if keep_text else []
+                    if keep_n and keep_n < yields_round:
+                        yield {"rewind": yields_round - keep_n}
+                    yield {"status": "Fremdzeichen erkannt — Antwort wird neu formuliert…"}
+                    messages.append({
+                        "role": "user",
+                        "content": _chat_foreign_hint_text(foreign_snippet, fg_cfg)})
+                    _log(f"Chat Fremdzeichen-Guard: {foreign_snippet!r} — "
+                         f"Rewind {yields_round - keep_n} Chunks, Restart "
+                         f"(verbleibend {fg_restarts_left})")
+                    continue
+
                 tool_calls = [{"id": v["id"], "type": "function",
                                "function": {"name": v["name"], "arguments": v["args"]}}
                               for _, v in sorted(tc_acc.items()) if v["name"]]
-                # Keine Tool-Calls → finale Antwort erreicht.
+                # Keine Tool-Calls → finale Antwort erreicht. Restarts
+                # koennten erschoepft sein: letzten fremden Lauf noch
+                # hersausschneiden, damit nichts Fremdes persistiert wird.
                 if not tool_calls:
+                    if fg_cfg.get("enabled") and fg_restarts_left <= 0:
+                        _hit, _snap, _rs = _chat_foreign_scan(
+                            content_parts, fg_cfg)
+                        if _hit:
+                            _acc = 0
+                            _keep = []
+                            for _part in content_parts:
+                                if _acc + len(_part) > _rs:
+                                    break
+                                _keep.append(_part)
+                                _acc += len(_part)
+                            _kt = "".join(_keep)
+                            content_parts[:] = (
+                                [_kt[-int(fg_cfg.get("window", 240)):]]
+                                if _kt else [])
                     final_content = "".join(content_parts)
                     if not final_content.strip():
                         yield {"error": "Modell hat ohne Text und ohne Tool-Calls geantwortet."}
@@ -4398,40 +4568,105 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
                 "antworte direkt auf Deutsch OHNE weitere Tool-Calls."
             )})
             payload = {"model": model, "messages": messages, "stream": True}
-            content_parts = []
+            # Auch die Final-Fassung bekommt den Fremdzeichen-Guard: bis zu
+            # 2 interne Restarts mit Sprach-Hinweis.
+            _fg_final_restarts = 2 if fg_cfg.get("enabled") else 0
+            _fg_final_left = _fg_final_restarts
             try:
-                async with hc.stream("POST", url, json=payload, headers=headers) as r:
-                    if r.status_code != 200:
-                        err = (await r.aread()).decode("utf-8", errors="replace")[:400]
-                        yield {"error": f"Backend HTTP {r.status_code}: {err}"}
-                        return
-                    buf = ""
-                    async for raw_bytes in r.aiter_raw():
-                        buf += raw_bytes.decode("utf-8", errors="replace")
-                        while "\n" in buf:
-                            line, buf = buf.split("\n", 1)
-                            line = line.strip()
-                            if not line.startswith("data:"):
-                                continue
-                            data_s = line[5:].strip()
-                            if data_s == "[DONE]":
+                for _fg_final_attempt in range(_fg_final_restarts + 1):
+                    content_parts: List[str] = []
+                    chunk_ends: List[int] = []
+                    yields_round = 0
+                    foreign_restart = False
+                    foreign_snippet = ""
+                    foreign_run_start = -1
+                    done_round = False
+                    async with hc.stream("POST", url, json=payload, headers=headers) as r:
+                        if r.status_code != 200:
+                            err = (await r.aread()).decode("utf-8", errors="replace")[:400]
+                            yield {"error": f"Backend HTTP {r.status_code}: {err}"}
+                            return
+                        buf = ""
+                        async for raw_bytes in r.aiter_raw():
+                            buf += raw_bytes.decode("utf-8", errors="replace")
+                            while "\n" in buf:
+                                line, buf = buf.split("\n", 1)
+                                line = line.strip()
+                                if not line.startswith("data:"):
+                                    continue
+                                data_s = line[5:].strip()
+                                if data_s == "[DONE]":
+                                    done_round = True
+                                    break
+                                try:
+                                    chunk = json.loads(data_s)
+                                except json.JSONDecodeError:
+                                    continue
+                                delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+                                c = delta.get("content")
+                                rc = delta.get("reasoning_content")
+                                if isinstance(c, str) and c:
+                                    content_parts.append(c)
+                                    yields_round += 1
+                                    chunk_ends.append(
+                                        sum(len(x) for x in content_parts))
+                                    if (fg_cfg.get("enabled")
+                                            and _fg_final_left > 0):
+                                        _hit, _snap, _rs = _chat_foreign_scan(
+                                            content_parts, fg_cfg)
+                                        if _hit:
+                                            foreign_restart = True
+                                            foreign_snippet = _snap
+                                            foreign_run_start = _rs
+                                            break
+                                    yield {"content": c}
+                                elif isinstance(rc, str) and rc:
+                                    yield {"reasoning": rc}
+                            if foreign_restart or done_round:
                                 break
-                            try:
-                                chunk = json.loads(data_s)
-                            except json.JSONDecodeError:
-                                continue
-                            delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
-                            c = delta.get("content")
-                            rc = delta.get("reasoning_content")
-                            if isinstance(c, str) and c:
-                                content_parts.append(c)
-                                yield {"content": c}
-                            elif isinstance(rc, str) and rc:
-                                yield {"reasoning": rc}
+                    if foreign_restart:
+                        _fg_final_left -= 1
+                        window = int(fg_cfg.get("window", 240))
+                        keep_ends = [e for e in chunk_ends
+                                     if e <= foreign_run_start]
+                        keep_n = len(keep_ends)
+                        keep_text = "".join(content_parts[:keep_n])
+                        if len(keep_text) > window:
+                            keep_text = keep_text[-window:]
+                        content_parts[:] = [keep_text] if keep_text else []
+                        if keep_n and keep_n < yields_round:
+                            yield {"rewind": yields_round - keep_n}
+                        yield {"status": "Fremdzeichen erkannt — Antwort wird neu formuliert…"}
+                        messages.append({
+                            "role": "user",
+                            "content": _chat_foreign_hint_text(
+                                foreign_snippet, fg_cfg)})
+                        _log(f"Chat Final-Fassung Fremdzeichen-Guard: "
+                             f"{foreign_snippet!r} — Restart")
+                        continue
+                    break
             except Exception as exc:
                 _log(f"Chat-Agent Final-Antwort Fehler: {exc}")
                 yield {"error": str(exc)}
                 return
+            # Restarts erschoepft und trotzdem fremd: letzten Lauf noch
+            # hersausschneiden, damit nichts Fremdes persistiert wird.
+            if fg_cfg.get("enabled") and _fg_final_left <= 0:
+                _hit, _snap, _rs = _chat_foreign_scan(content_parts, fg_cfg)
+                if _hit:
+                    _acc = 0
+                    _keep = []
+                    for _part in content_parts:
+                        if _acc + len(_part) > _rs:
+                            break
+                        _keep.append(_part)
+                        _acc += len(_part)
+                    _kt = "".join(_keep)
+                    content_parts[:] = (
+                        [_kt[-int(fg_cfg.get("window", 240)):]]
+                        if _kt else [])
+                    _log(f"Chat Final-Fassung: Restarts erschoepft — "
+                         f"{_snap!r} herausgeschnitten")
             final_content = "".join(content_parts)
         finally:
             _persist_opencode_sessions(ctx.chat_id, ctx.opencode_sessions)
@@ -4598,6 +4833,7 @@ def _register_chat_routes(webapp: FastAPI) -> None:
         # Modells: Config-Feld context_length > Backend-API-Query > Fallback.
         identifier = str(body.get("model") or _chat_slot_identifier(chat["category"], int(chat.get("slot", 0))))
         cfg_now = _load_config()
+        _fg_tok_src = cfg_now.get("tokens", {}) or {}
         slot_cfg = _chat_slot_cfg_for_identifier(cfg_now, identifier)
         ctx_tokens: Optional[int] = None
         if slot_cfg is not None:
@@ -4674,9 +4910,26 @@ def _register_chat_routes(webapp: FastAPI) -> None:
 
         # Payload an /v1/chat/completions — history unveraendert (der Proxy
         # entfernt image_parts selbstaendig, wenn das Backend kein Vision hat).
+        # Die Fremdzeichen-Einstellungen werden hier als Request-Ebene an den
+        # Proxy durchgereicht (Request-Ebene > User-Ebene > Globale), damit
+        # auch der WebUI-Chat den Guard mit den eingestellten Werten nutzt.
         api_messages = [{"role": m["role"], "content": m.get("content", "")}
                         for m in chat["messages"]
                         if isinstance(m, dict) and m.get("role") in ("user", "assistant", "system")]
+        _fg_tokens: Dict[str, Any] = {
+            "foreign_char_guard_enabled": bool(_fg_tok_src.get(
+                "foreign_char_guard_enabled", True)),
+            "foreign_char_guard_min": int(_fg_tok_src.get(
+                "foreign_char_guard_min", 8)),
+            "foreign_char_guard_ratio": float(_fg_tok_src.get(
+                "foreign_char_guard_ratio", 0.6)),
+            "foreign_char_guard_window": int(_fg_tok_src.get(
+                "foreign_char_guard_window", 240)),
+            "foreign_char_guard_max_retries": int(_fg_tok_src.get(
+                "foreign_char_guard_max_retries", 1)),
+            "foreign_char_guard_note": str(_fg_tok_src.get(
+                "foreign_char_guard_note", "") or ""),
+        }
 
         port = os.getenv("PROXY_PORT") or str(cfg_now.get("proxy", {}).get("port", 9001))
         url = f"http://127.0.0.1:{port}/v1/chat/completions"
@@ -4692,7 +4945,9 @@ def _register_chat_routes(webapp: FastAPI) -> None:
             for w in truncation_warnings:
                 yield f"data: {json.dumps({'status': '⚠ ' + w})}\n\n"
             try:
-                async for ev in _chat_agent_loop(api_messages, url, headers, identifier, chat):
+                async for ev in _chat_agent_loop(api_messages, url, headers,
+                                                identifier, chat,
+                                                fg_tokens=_fg_tokens):
                     yield f"data: {json.dumps(ev)}\n\n"
             except Exception as exc:
                 _log(f"Chat-Stream Fehler: {exc}")

@@ -80,7 +80,8 @@ def _chat_env(monkeypatch, tmp_path):
     monkeypatch.setattr(webui, "_reload_proxy_config", lambda: None)
     seen = {}
 
-    async def _fake_loop(messages, url, headers, identifier, chat):
+    async def _fake_loop(messages, url, headers, identifier, chat,
+                         fg_tokens=None):
         seen["messages"] = messages
         yield {"result": "ok"}
 
