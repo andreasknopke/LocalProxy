@@ -3541,6 +3541,39 @@ def _is_probably_text(raw: bytes) -> bool:
         return False
 
 
+# Fallback fuer Nicht-UTF-8-Bytes: cp1252 (Windows, Westeuropa) deckt die
+# Umlaute inkl. Euro und Damion ab, iso-8859-1 ist seine Teilmenge.
+_TEXT_FALLBACK_ENCODINGS = ("cp1252", "iso-8859-1")
+
+
+def _decode_text_bytes(raw: bytes) -> Tuple[str, str]:
+    """Dekodiert hochgeladene Textdateien und liefert (text, encoding).
+
+    Windows-/ISO-codierte Dateien (cp1252 bzw. iso-8859-1) wuerden mit
+    reinem UTF-8-Decode zu '?' bzw. zu Buchstabensalat wie 'â€œ'; deshalb
+    Reihenfolge: UTF-8-BOM -> UTF-8 -> cp1252 -> iso-8859-1.
+    """
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig", errors="replace"), "utf-8-sig"
+    try:
+        return raw.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        pass
+    for enc in _TEXT_FALLBACK_ENCODINGS:
+        try:
+            return raw.decode(enc, errors="strict"), enc
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("latin-1", errors="replace"), "latin-1"
+
+
+def _format_doc_chunk(name: str, text: str, enc: str) -> str:
+    """Baut den Kontext-Block fuer eine hochgeladene Datei; bei Nicht-UTF-8
+    Quellen wird das erkannte Encoding ausgewiesen."""
+    label = f"Datei '{name}' ({enc} dekodiert)" if enc != "utf-8" else f"Datei '{name}'"
+    return f"{label}:\n```\n{text}\n```"
+
+
 def _chat_slot_identifier(category: str, slot: int) -> str:
     return category if slot <= 0 else f"{category}{slot + 1}"
 
@@ -4552,23 +4585,23 @@ def _register_chat_routes(webapp: FastAPI) -> None:
                 parts.append({"type": "image_url",
                               "image_url": {"url": f"data:{mime};base64,{b64}"}})
             elif mime.startswith("text/") or _TEXT_MIME_EXT.get(os.path.splitext(name)[1].lower()):
-                full_text = raw.decode("utf-8", errors="replace")
+                full_text, enc = _decode_text_bytes(raw)
                 if len(full_text) > doc_cap:
                     truncation_warnings.append(
                         f"Datei '{name}' gekuerzt: nur die ersten {doc_cap:,} von "
                         f"{len(full_text):,} Zeichen passen ins Context-Fenster "
                         f"des Modells '{identifier}'.")
                 text = full_text[:doc_cap]
-                doc_chunks.append(f"Datei '{name}':\n```\n{text}\n```")
+                doc_chunks.append(_format_doc_chunk(name, text, enc))
             elif _is_probably_text(raw):
-                full_text = raw.decode("utf-8", errors="replace")
+                full_text, enc = _decode_text_bytes(raw)
                 if len(full_text) > doc_cap:
                     truncation_warnings.append(
                         f"Datei '{name}' gekuerzt: nur die ersten {doc_cap:,} von "
                         f"{len(full_text):,} Zeichen passen ins Context-Fenster "
                         f"des Modells '{identifier}'.")
                 text = full_text[:doc_cap]
-                doc_chunks.append(f"Datei '{name}':\n```\n{text}\n```")
+                doc_chunks.append(_format_doc_chunk(name, text, enc))
             else:
                 raise HTTPException(status_code=415,
                                     detail=f"{name}: Nur Text-Dateien und Bilder sind unterstuetzt (PDF/Binaer geht hier nicht).")
