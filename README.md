@@ -420,6 +420,10 @@ Alle 4 Kategorien konnen via Env-Vars konfiguriert werden (Prefix je Kategorie):
   AUS → es wird nichts mehr geschrieben; die Log-Anzeige im WebUI zeigt
   dann nur noch die letzten Einträge vor dem Abschalten. Auch in der
   WebUI umschaltbar (Proxy → Debug-Logging, `tokens.debug_logging`).
+- **Log-Ansicht im WebUI (benutzergetrennt):** Jede Log-Zeile wird mit
+  `[user=NAME]` getaggt. Regulare Benutzer sehen im Log-Window ausschliesslich
+  ihre eigenen Eintraege; der Admin sieht alle (inkl. System-Zeilen ohne Tag)
+  mit Namensauflösung vorangestellt.
 
 ### I/O-Stream-Tracing (`data/io_traces/`)
 

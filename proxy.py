@@ -84,12 +84,31 @@ _LOG_HANDLER.setFormatter(logging.Formatter("%(message)s"))
 DEBUG_LOGGING: bool = os.getenv("DEBUG_LOGGING", "1").lower() in {"1", "true", "yes", "on"}
 
 
+def _log_user_tag() -> str:
+    """User-Tag fuer die aktuelle Log-Zeile: ' [user=NAME]' wenn ein
+    Benutzer-Kontext aktiv ist, sonst '' (System-/Startup-Zeilen).
+
+    Der Tag wird von /webui/api/logs fuer die Benutzer-Aufloesung und die
+    Log-Trennung (User sehen nur ihre eigenen Zeilen) ausgewertet."""
+    ctx = globals().get("_ctx_user")
+    if ctx is None:
+        return ""
+    try:
+        u = ctx.get()
+    except Exception:
+        return ""
+    if u is None:
+        return ""
+    name = getattr(u, "username", "") or ""
+    return f" [user={name}]" if name else ""
+
+
 def _write_log_line(msg: str) -> None:
     """Interne Hilfsfunktion: schreibt eine Log-Zeile mit Timestamp in Datei + stdout.
     Faengt UnicodeEncodeError ab (z.B. wenn stdout ASCII-only ist in Docker/CI).
     """
     timestamp = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    line = f"[{timestamp}] {msg}"
+    line = f"[{timestamp}]{_log_user_tag()} {msg}"
     # Robustes stdout: fallback auf ASCII-safe print
     try:
         print(line, flush=True)
@@ -7341,8 +7360,15 @@ async def _log_all_requests(request: Request, call_next):
 
     auth_header = request.headers.get("authorization", "")
     auth_prefix = ""
+    user_tag = ""
     if auth_header.lower().startswith("bearer "):
         token = auth_header.split(" ", 1)[1].strip()
+        # User-Aufloesung fuer den Log-Tag (user=...): damit REQ-IN/OUT dem
+        # richtigen Benutzer zuordenbar sind, auch wenn der Auth-Context
+        # (ContextVar) erst spaeter im Route-Handler gesetzt wird.
+        user = _resolve_user(token) if token else None
+        if user is not None:
+            user_tag = f" [user={user.username}]"
         if PROXY_AUTH_ENABLED and token:
             auth_prefix = "proxy-key" if secrets.compare_digest(token, PROXY_API_KEY) else "fremd-key"
         else:
@@ -7350,9 +7376,9 @@ async def _log_all_requests(request: Request, call_next):
     else:
         auth_prefix = "kein-auth-header"
 
-    _log(f"REQ-IN {request.method} {path} auth={auth_prefix}")
+    _log(f"REQ-IN {request.method} {path} auth={auth_prefix}{user_tag}")
     response = await call_next(request)
-    _log(f"REQ-OUT {request.method} {path} status={response.status_code}")
+    _log(f"REQ-OUT {request.method} {path} status={response.status_code}{user_tag}")
     return response
 
 
@@ -9655,6 +9681,12 @@ async def _get_logs_handler(lines: int = 200):
             all_lines = f.readlines()
     except (FileNotFoundError, OSError):
         all_lines = []
+    # Benutzer-Trennung: Regulare Benutzer sehen nur ihre eigenen Eintraege
+    # ([user=NAME]-Tag), der Admin alle (inkl. System-Zeilen ohne Tag).
+    user = _current_user()
+    if user is not None and not getattr(user, "is_admin", False):
+        name = getattr(user, "username", "") or ""
+        all_lines = [l for l in all_lines if f"[user={name}]" in l]
     last = all_lines[-lines:] if lines > 0 else all_lines
     return {"count": len(last), "total": len(all_lines), "file": LOG_FILE, "lines": last}
 

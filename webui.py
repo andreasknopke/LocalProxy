@@ -315,6 +315,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
             "api_key": "",
             "model_name": "Qwen/Qwen3-Next-80B",
             "max_tokens": 65536,
+            "context_length": 0,
             "use_max_completion_tokens": False,
             "is_vision": False,
             "timeout_seconds": 300,
@@ -327,6 +328,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
             "api_key": "",
             "model_name": "",
             "max_tokens": 65536,
+            "context_length": 0,
             "use_max_completion_tokens": False,
             "is_vision": False,
             "timeout_seconds": 300,
@@ -341,12 +343,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
                 "api_key": "",
                 "model_name": "gpt-4.1-mini",
                 "max_tokens": 65536,
+                "context_length": 0,
                 "use_max_completion_tokens": False,
                 "is_vision": False,
                 "timeout_seconds": 180,
             },
-            {"label": "light fallback 2", "api_url": "", "api_key": "", "model_name": "", "max_tokens": 65536, "use_max_completion_tokens": False, "is_vision": False, "timeout_seconds": 180},
-            {"label": "light fallback 3", "api_url": "", "api_key": "", "model_name": "", "max_tokens": 65536, "use_max_completion_tokens": False, "is_vision": False, "timeout_seconds": 180},
+            {"label": "light fallback 2", "api_url": "", "api_key": "", "model_name": "", "max_tokens": 65536, "context_length": 0, "use_max_completion_tokens": False, "is_vision": False, "timeout_seconds": 180},
+            {"label": "light fallback 3", "api_url": "", "api_key": "", "model_name": "", "max_tokens": 65536, "context_length": 0, "use_max_completion_tokens": False, "is_vision": False, "timeout_seconds": 180},
         ],
         "strong": [
             {
@@ -355,12 +358,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
                 "api_key": "",
                 "model_name": "claude-sonnet-4-20250514",
                 "max_tokens": 65536,
+                "context_length": 0,
                 "use_max_completion_tokens": False,
                 "is_vision": False,
                 "timeout_seconds": 300,
             },
-            {"label": "strong fallback 2", "api_url": "", "api_key": "", "model_name": "", "max_tokens": 65536, "use_max_completion_tokens": False, "is_vision": False, "timeout_seconds": 300},
-            {"label": "strong fallback 3", "api_url": "", "api_key": "", "model_name": "", "max_tokens": 65536, "use_max_completion_tokens": False, "is_vision": False, "timeout_seconds": 300},
+            {"label": "strong fallback 2", "api_url": "", "api_key": "", "model_name": "", "max_tokens": 65536, "context_length": 0, "use_max_completion_tokens": False, "is_vision": False, "timeout_seconds": 300},
+            {"label": "strong fallback 3", "api_url": "", "api_key": "", "model_name": "", "max_tokens": 65536, "context_length": 0, "use_max_completion_tokens": False, "is_vision": False, "timeout_seconds": 300},
         ],
         "vision": [
             {
@@ -369,12 +373,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
                 "api_key": "",
                 "model_name": "gpt-4o",
                 "max_tokens": 65536,
+                "context_length": 0,
                 "use_max_completion_tokens": False,
                 "is_vision": True,
                 "timeout_seconds": 180,
             },
-            {"label": "vision fallback 2", "api_url": "", "api_key": "", "model_name": "", "max_tokens": 65536, "use_max_completion_tokens": False, "is_vision": True, "timeout_seconds": 180},
-            {"label": "vision fallback 3", "api_url": "", "api_key": "", "model_name": "", "max_tokens": 65536, "use_max_completion_tokens": False, "is_vision": True, "timeout_seconds": 180},
+            {"label": "vision fallback 2", "api_url": "", "api_key": "", "model_name": "", "max_tokens": 65536, "context_length": 0, "use_max_completion_tokens": False, "is_vision": True, "timeout_seconds": 180},
+            {"label": "vision fallback 3", "api_url": "", "api_key": "", "model_name": "", "max_tokens": 65536, "context_length": 0, "use_max_completion_tokens": False, "is_vision": True, "timeout_seconds": 180},
         ],
     },
     "default_category": "light",
@@ -535,11 +540,12 @@ def _normalize_model_categories(cfg: Dict[str, Any]) -> None:
                     continue
                 defaults_for_slot = default_arr[i] if i < len(default_arr) else (default_arr[0] if default_arr else {})
                 for field in ("label", "api_url", "api_key", "model_name", "max_tokens",
-                               "use_max_completion_tokens", "is_vision", "timeout_seconds"):
+                               "context_length", "use_max_completion_tokens", "is_vision", "timeout_seconds"):
                     if field not in slot:
                         slot[field] = defaults_for_slot.get(field)
                 # Typ-Garantien
                 slot["max_tokens"] = int(slot.get("max_tokens", 65536))
+                slot["context_length"] = int(slot.get("context_length") or 0)
                 slot["timeout_seconds"] = float(slot.get("timeout_seconds", 180))
                 slot["use_max_completion_tokens"] = bool(slot.get("use_max_completion_tokens", False))
                 slot["is_vision"] = bool(slot.get("is_vision", False))
@@ -554,6 +560,7 @@ def _normalize_model_categories(cfg: Dict[str, Any]) -> None:
         loc.setdefault("api_key", "")
         loc.setdefault("model_name", "")
         loc.setdefault("max_tokens", 65536)
+        loc.setdefault("context_length", 0)
         loc.setdefault("timeout_seconds", 300)
         loc.setdefault("read_timeout_seconds", 120)
         loc.setdefault("retry_on_timeout", 2)
@@ -571,6 +578,7 @@ def _normalize_model_categories(cfg: Dict[str, Any]) -> None:
         cw.setdefault("api_key", "")
         cw.setdefault("model_name", "")
         cw.setdefault("max_tokens", 65536)
+        cw.setdefault("context_length", 0)
         cw.setdefault("timeout_seconds", 300)
         cw.setdefault("read_timeout_seconds", 120)
         cw.setdefault("retry_on_timeout", 2)
@@ -611,6 +619,19 @@ def _save_config(cfg: Dict[str, Any]) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp_path, CONFIG_PATH)
+
+
+# ── Log-Auswertung (Benutzer-Trennung / Namensauflösung) ───────────────────
+# proxy.py taggt jede Log-Zeile mit '[user=NAME]', wenn ein Benutzer-Kontext
+# aktiv ist. System-Zeilen (Startup, Config, WebUI) haben keinen Tag.
+_LOG_USER_TAG_RE = re.compile(r"\[user=([^\]]+)\]")
+
+
+def _log_user_of_line(line: str) -> str:
+    """Extrahiert den Benutzer aus einer Log-Zeile ('[user=NAME]'-Tag)
+    oder '' fuer System-Zeilen (Startup, Config, WebUI-Meldungen …)."""
+    m = _LOG_USER_TAG_RE.search(line)
+    return m.group(1) if m else ""
 
 
 # ── Benutzer-spezifische Einstellungen (Overlay) ──────────────────────────
@@ -1026,6 +1047,11 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
             <input type="number" id="local_max_tokens" min="1" max="256000">
           </div>
           <div class="form-group">
+            <label>Context Length (tokens)</label>
+            <input type="number" id="local_context_length" min="0" max="100000000">
+            <div class="hint">Context-Fenster des Modells (0 = auto: API-Query, sonst Fallback). Bestimmt das Cap fuer Chat-Attachments.</div>
+          </div>
+          <div class="form-group">
             <label>Timeout (Sekunden)</label>
             <input type="number" id="local_timeout_seconds" min="10" max="3600">
           </div>
@@ -1080,6 +1106,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
           <div class="form-group">
             <label>Max Tokens</label>
             <input type="number" id="coworker_max_tokens" min="1" max="256000">
+          </div>
+          <div class="form-group">
+            <label>Context Length (tokens)</label>
+            <input type="number" id="coworker_context_length" min="0" max="100000000">
           </div>
           <div class="form-group">
             <label>Timeout (Sekunden)</label>
@@ -1225,6 +1255,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
               <input type="number" id="light_max_tokens" min="1" max="256000">
             </div>
             <div class="form-group">
+              <label>Context Length (tokens)</label>
+              <input type="number" id="light_context_length" min="0" max="100000000">
+            </div>
+            <div class="form-group">
               <label>Timeout (Sekunden)</label>
               <input type="number" id="light_timeout_seconds" min="10" max="3600">
             </div>
@@ -1267,6 +1301,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
               <input type="number" id="light_max_tokens_2" min="1" max="256000">
             </div>
             <div class="form-group">
+              <label>Context Length (tokens)</label>
+              <input type="number" id="light_context_length_2" min="0" max="100000000">
+            </div>
+            <div class="form-group">
               <label>Timeout (Sekunden)</label>
               <input type="number" id="light_timeout_seconds_2" min="10" max="3600">
             </div>
@@ -1307,6 +1345,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
             <div class="form-group">
               <label>Max Tokens</label>
               <input type="number" id="light_max_tokens_3" min="1" max="256000">
+            </div>
+            <div class="form-group">
+              <label>Context Length (tokens)</label>
+              <input type="number" id="light_context_length_3" min="0" max="100000000">
             </div>
             <div class="form-group">
               <label>Timeout (Sekunden)</label>
@@ -1352,6 +1394,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
               <input type="number" id="strong_max_tokens" min="1" max="256000">
             </div>
             <div class="form-group">
+              <label>Context Length (tokens)</label>
+              <input type="number" id="strong_context_length" min="0" max="100000000">
+            </div>
+            <div class="form-group">
               <label>Timeout (Sekunden)</label>
               <input type="number" id="strong_timeout_seconds" min="10" max="3600">
             </div>
@@ -1394,6 +1440,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
               <input type="number" id="strong_max_tokens_2" min="1" max="256000">
             </div>
             <div class="form-group">
+              <label>Context Length (tokens)</label>
+              <input type="number" id="strong_context_length_2" min="0" max="100000000">
+            </div>
+            <div class="form-group">
               <label>Timeout (Sekunden)</label>
               <input type="number" id="strong_timeout_seconds_2" min="10" max="3600">
             </div>
@@ -1434,6 +1484,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
             <div class="form-group">
               <label>Max Tokens</label>
               <input type="number" id="strong_max_tokens_3" min="1" max="256000">
+            </div>
+            <div class="form-group">
+              <label>Context Length (tokens)</label>
+              <input type="number" id="strong_context_length_3" min="0" max="100000000">
             </div>
             <div class="form-group">
               <label>Timeout (Sekunden)</label>
@@ -1479,6 +1533,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
               <input type="number" id="vision_max_tokens" min="1" max="256000">
             </div>
             <div class="form-group">
+              <label>Context Length (tokens)</label>
+              <input type="number" id="vision_context_length" min="0" max="100000000">
+            </div>
+            <div class="form-group">
               <label>Timeout (Sekunden)</label>
               <input type="number" id="vision_timeout_seconds" min="10" max="3600">
             </div>
@@ -1521,6 +1579,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
               <input type="number" id="vision_max_tokens_2" min="1" max="256000">
             </div>
             <div class="form-group">
+              <label>Context Length (tokens)</label>
+              <input type="number" id="vision_context_length_2" min="0" max="100000000">
+            </div>
+            <div class="form-group">
               <label>Timeout (Sekunden)</label>
               <input type="number" id="vision_timeout_seconds_2" min="10" max="3600">
             </div>
@@ -1561,6 +1623,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
             <div class="form-group">
               <label>Max Tokens</label>
               <input type="number" id="vision_max_tokens_3" min="1" max="256000">
+            </div>
+            <div class="form-group">
+              <label>Context Length (tokens)</label>
+              <input type="number" id="vision_context_length_3" min="0" max="100000000">
             </div>
             <div class="form-group">
               <label>Timeout (Sekunden)</label>
@@ -1646,10 +1712,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
         <span>Auth aktiviert</span>
         <label class="toggle"><input type="checkbox" id="proxy_auth_enabled"><span class="slider"></span></label>
       </div>
-      <div class="form-group">
-        <label>API Key</label>
-        <input type="text" id="proxy_api_key" placeholder="localfox-... (auto-generiert falls leer)">
-      </div>
+      <div class="hint">Der Proxy-Key wird nicht mehr separat gepflegt: Authentifizierung laeuft ueber die persoenlichen Benutzer-Tokens (Benutzer-Verwaltung) bzw. den Admin-Token (<code>ADMIN_TOKEN</code>).</div>
     </div>
     <div class="card">
       <h3>🔍 Debug-Logging</h3>
@@ -2303,6 +2366,8 @@ async function loadConfig() {
             document.getElementById(key + '_api_key' + suffix).value = def.api_key || '';
             document.getElementById(key + '_model_name' + suffix).value = def.model_name || '';
             document.getElementById(key + '_max_tokens' + suffix).value = def.max_tokens || 65536;
+            const ctxEl = document.getElementById(key + '_context_length' + suffix);
+            if (ctxEl) ctxEl.value = def.context_length || 0;
             document.getElementById(key + '_timeout_seconds' + suffix).value = def.timeout_seconds || 180;
             document.getElementById(key + '_use_max_completion_tokens' + suffix).checked = !!def.use_max_completion_tokens;
             document.getElementById(key + '_is_vision' + suffix).checked = !!def.is_vision;
@@ -2317,6 +2382,8 @@ async function loadConfig() {
         document.getElementById(key + '_api_key').value = c.api_key || '';
         document.getElementById(key + '_model_name').value = c.model_name || '';
         document.getElementById(key + '_max_tokens').value = c.max_tokens || 65536;
+        const ctxElSingle = document.getElementById(key + '_context_length');
+        if (ctxElSingle) ctxElSingle.value = c.context_length || 0;
         document.getElementById(key + '_timeout_seconds').value = c.timeout_seconds || 180;
         const rtEl = document.getElementById(key + '_read_timeout_seconds');
         if (rtEl) rtEl.value = c.read_timeout_seconds || c.timeout_seconds || 120;
@@ -2348,7 +2415,6 @@ async function loadConfig() {
     const px = cfg.proxy || {};
     document.getElementById('proxy_port').value = px.port || 9001;
     document.getElementById('proxy_auth_enabled').checked = px.auth_enabled !== false;
-    document.getElementById('proxy_api_key').value = px.api_key || '';
 
     // Chat-Tools (Agenten-Loop)
     const tl = cfg.tools || {};
@@ -2469,6 +2535,7 @@ async function saveConfig() {
         retry_delay_seconds: parseFloat(document.getElementById(key + '_retry_delay_seconds')?.value) || 5,
         model_name: document.getElementById(key + '_model_name').value,
         max_tokens: parseInt(document.getElementById(key + '_max_tokens').value) || 65536,
+        context_length: parseInt(document.getElementById(key + '_context_length')?.value) || 0,
         timeout_seconds: parseFloat(document.getElementById(key + '_timeout_seconds').value) || 180,
         read_timeout_seconds: parseFloat(document.getElementById(key + '_read_timeout_seconds')?.value) || 120,
         use_max_completion_tokens: document.getElementById(key + '_use_max_completion_tokens').checked,
@@ -2485,6 +2552,7 @@ async function saveConfig() {
           api_key: document.getElementById(key + '_api_key' + suffix).value,
           model_name: document.getElementById(key + '_model_name' + suffix).value,
           max_tokens: parseInt(document.getElementById(key + '_max_tokens' + suffix).value) || 65536,
+          context_length: parseInt(document.getElementById(key + '_context_length' + suffix)?.value) || 0,
           timeout_seconds: parseFloat(document.getElementById(key + '_timeout_seconds' + suffix).value) || 180,
           use_max_completion_tokens: document.getElementById(key + '_use_max_completion_tokens' + suffix).checked,
           is_vision: document.getElementById(key + '_is_vision' + suffix).checked,
@@ -2510,7 +2578,6 @@ async function saveConfig() {
   cfg.proxy = {
     port: parseInt(document.getElementById('proxy_port').value) || 9001,
     auth_enabled: document.getElementById('proxy_auth_enabled').checked,
-    api_key: document.getElementById('proxy_api_key').value,
   };
 
   cfg.tokens = {
@@ -2726,11 +2793,20 @@ async function refreshLogs() {
       return;
     }
 
-    // Zeilen mit Farbcodierung rendern
+    // Zeilen mit Farbcodierung rendern. Admin: Namensauflösung (user=NAME)
+    // wird als Prefix vorangestellt — der Admin sieht ALLE Eintraege,
+    // Benutzer nur ihre eigenen (serverseitig gefiltert).
+    const isAdminScope = data.scope === 'all';
     let html = '';
     for (const line of data.lines) {
       const cls = colorizeLogLine(line);
-      const escaped = escapeHtml(line);
+      let display = line;
+      if (isAdminScope) {
+        const m = line.match(/\[user=([^\]]+)\]/);
+        const name = m ? m[1] : 'system';
+        display = name + ': ' + line.replace(/\s*\[user=[^\]]+\]/, '');
+      }
+      const escaped = escapeHtml(display);
       if (cls) {
         html += '<span class="' + cls + '">' + escaped + '</span>\n';
       } else {
@@ -3206,6 +3282,159 @@ CHAT_DIR = CONFIG_PATH.parent / "chats"
 CHAT_MAX_UPLOAD_BYTES = int(os.getenv("CHAT_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
 CHAT_MAX_TOTAL_UPLOAD_BYTES = int(os.getenv("CHAT_MAX_TOTAL_UPLOAD_BYTES", str(20 * 1024 * 1024)))
 CHAT_MAX_DOC_CHARS = int(os.getenv("CHAT_MAX_DOC_CHARS", "200000"))
+# Dynamisches Dokument-Cap fuer Chat-Attachments: statt fester Zeichenanzahl
+# wird die Groesse des Context-Fensters des eingestellten Modells abgeleitet.
+# Quellen-Prioritaet:
+#   1. Env CHAT_MAX_DOC_CHARS (Hard-Override, wenn gesetzt)
+#   2. Config-Feld "context_length" pro Modell-Slot (Tokens; 0 = auto)
+#   3. Best-Effort-API-Query ans Backend (/v1/models, /props, /api/show),
+#      zwischengespeichert (TTL)
+#   4. Fallback: CHAT_MAX_DOC_CHARS
+CHAT_CHARS_PER_TOKEN = 3        # konservative Schaetzung fuer dt./gemischten Text
+CHAT_CTX_RESERVE_TOKENS = 8192  # Puffer fuer System-Prompt + History
+CHAT_CTX_QUERY_TTL = 300.0      # Sekunden; Cache fuer API-Query-Ergebnisse
+_CHAT_CTX_CACHE: Dict[Tuple[str, str], Tuple[float, Optional[int]]] = {}
+
+
+def _chat_slot_cfg_for_identifier(cfg: Dict[str, Any], identifier: str) -> Optional[Dict[str, Any]]:
+    """Loest einen Chat-Identifier ('local', 'light2', 'strong3', ...) in die
+    Slot-Config auf (api_url, model_name, context_length, ...). None wenn unbekannt."""
+    m = re.fullmatch(r"([a-z]+)(\d*)", (identifier or "").strip().lower())
+    if not m:
+        return None
+    cat = m.group(1)
+    num = int(m.group(2) or 1)
+    slot = (cfg.get("model_categories") or {}).get(cat)
+    if isinstance(slot, dict):
+        return slot
+    if isinstance(slot, list) and slot:
+        idx = max(0, num - 1)
+        if idx < len(slot) and isinstance(slot[idx], dict):
+            return slot[idx]
+    return None
+
+
+def _pick_context_tokens(d: Any) -> Optional[int]:
+    """Extrahiert eine Context-Laenge (Tokens) aus einem API-Response-Objekt."""
+    if not isinstance(d, dict):
+        return None
+    for k in ("context_length", "max_context_length", "n_ctx", "max_model_len", "ctx_len"):
+        v = d.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return int(v)
+    return None
+
+
+async def _fetch_backend_context_tokens(api_url: str, model_name: str, api_key: str) -> Optional[int]:
+    """Best-Effort-Query: Context-Fenster (Tokens) des Backend-Modells.
+
+    Probiert der Reihe nach: OpenAI-kompatibles /v1/models (Felder
+    context_length/max_context_length/n_ctx/max_model_len), llama.cpp /props
+    und Ollama /api/show. Gibt None zurueck, wenn nichts verfuegbar ist —
+    dann faellt der Caller auf CHAT_MAX_DOC_CHARS zurueck."""
+    if not api_url:
+        return None
+    base = api_url.strip()
+    for suffix in ("/v1/chat/completions", "/chat/completions", "/v1/completions", "/completions"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    base = base.rstrip("/")
+    if not base:
+        return None
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=2.0)) as hc:
+            # 1) OpenAI-kompatibles /v1/models
+            try:
+                r = await hc.get(f"{base}/v1/models", headers=headers)
+                if r.status_code == 200:
+                    data = (r.json() or {}).get("data") or []
+                    exact: Optional[int] = None
+                    for mdef in data:
+                        if not isinstance(mdef, dict):
+                            continue
+                        mid = str(mdef.get("id") or "")
+                        if model_name and mid and (mid == model_name
+                                or model_name.endswith("/" + mid)
+                                or mid.endswith("/" + model_name)):
+                            exact = _pick_context_tokens(mdef)
+                            if exact:
+                                break
+                    if exact:
+                        return exact
+                    for mdef in data:
+                        v = _pick_context_tokens(mdef)
+                        if v:
+                            return v
+            except Exception:
+                pass
+            # 2) llama.cpp /props
+            try:
+                r = await hc.get(f"{base}/props", headers=headers)
+                if r.status_code == 200:
+                    j = r.json() or {}
+                    v = (_pick_context_tokens(j)
+                         or _pick_context_tokens(j.get("default_generation_settings"))
+                         or _pick_context_tokens(j.get("completion")))
+                    if v:
+                        return v
+            except Exception:
+                pass
+            # 3) Ollama /api/show
+            if model_name:
+                try:
+                    r = await hc.post(f"{base}/api/show", json={"name": model_name}, headers=headers)
+                    if r.status_code == 200:
+                        j = r.json() or {}
+                        v = _pick_context_tokens(j)
+                        if not v:
+                            mi = j.get("model_info")
+                            if isinstance(mi, dict):
+                                for k, val in mi.items():
+                                    if str(k).endswith(".context_length") and isinstance(val, (int, float)) and val > 0:
+                                        v = int(val)
+                                        break
+                        if v:
+                            return v
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return None
+
+
+async def _cached_backend_context_tokens(api_url: str, model_name: str, api_key: str) -> Optional[int]:
+    key = (api_url, model_name)
+    now = time.time()
+    hit = _CHAT_CTX_CACHE.get(key)
+    if hit is not None and now - hit[0] < CHAT_CTX_QUERY_TTL:
+        return hit[1]
+    val = await _fetch_backend_context_tokens(api_url, model_name, api_key)
+    _CHAT_CTX_CACHE[key] = (now, val)
+    if len(_CHAT_CTX_CACHE) > 64:
+        for old_k in sorted(_CHAT_CTX_CACHE, key=lambda k: _CHAT_CTX_CACHE[k][0])[:len(_CHAT_CTX_CACHE) - 64]:
+            _CHAT_CTX_CACHE.pop(old_k, None)
+    return val
+
+
+def _chat_doc_char_cap(slot_cfg: Optional[Dict[str, Any]], ctx_tokens: Optional[int]) -> int:
+    """Zeichen-Cap fuer Text-Attachments im Chat — dynamisch nach dem
+    Context-Fenster des eingestellten Modells.
+
+    Prioritaet: Env CHAT_MAX_DOC_CHARS (Hard-Override) > Config-Feld
+    context_length > API-Query-Ergebnis > Fallback CHAT_MAX_DOC_CHARS.
+    Fuer System-Prompt, History und Antwort (max_tokens + Puffer) wird
+    reserve zurueckgestellt."""
+    if os.getenv("CHAT_MAX_DOC_CHARS") is not None:
+        return CHAT_MAX_DOC_CHARS
+    if not ctx_tokens or ctx_tokens <= 0:
+        return CHAT_MAX_DOC_CHARS
+    reserve = int((slot_cfg or {}).get("max_tokens") or 0) + CHAT_CTX_RESERVE_TOKENS
+    usable = max(1024, ctx_tokens - reserve)
+    return max(20000, usable * CHAT_CHARS_PER_TOKEN)
+
+
 CHAT_MAX_SESSIONS = 500
 _CHAT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _CHAT_CATEGORIES = ("local", "coworker", "light", "strong", "vision")
@@ -4284,6 +4513,22 @@ def _register_chat_routes(webapp: FastAPI) -> None:
         if not isinstance(files_in, list) or len(files_in) > 12:
             raise HTTPException(status_code=400, detail="max. 12 Dateien pro Nachricht")
 
+        # Dynamisches Dokument-Cap nach dem Context-Fenster des gewaehlten
+        # Modells: Config-Feld context_length > Backend-API-Query > Fallback.
+        identifier = str(body.get("model") or _chat_slot_identifier(chat["category"], int(chat.get("slot", 0))))
+        cfg_now = _load_config()
+        slot_cfg = _chat_slot_cfg_for_identifier(cfg_now, identifier)
+        ctx_tokens: Optional[int] = None
+        if slot_cfg is not None:
+            ctx_tokens = int(slot_cfg.get("context_length") or 0) or None
+            if ctx_tokens is None:
+                ctx_tokens = await _cached_backend_context_tokens(
+                    str(slot_cfg.get("api_url") or ""),
+                    str(slot_cfg.get("model_name") or ""),
+                    str(slot_cfg.get("api_key") or ""))
+        doc_cap = _chat_doc_char_cap(slot_cfg, ctx_tokens)
+        truncation_warnings: List[str] = []
+
         doc_chunks: List[str] = []
         total_bytes = 0
         for f in files_in:
@@ -4307,10 +4552,22 @@ def _register_chat_routes(webapp: FastAPI) -> None:
                 parts.append({"type": "image_url",
                               "image_url": {"url": f"data:{mime};base64,{b64}"}})
             elif mime.startswith("text/") or _TEXT_MIME_EXT.get(os.path.splitext(name)[1].lower()):
-                text = raw.decode("utf-8", errors="replace")[:CHAT_MAX_DOC_CHARS]
+                full_text = raw.decode("utf-8", errors="replace")
+                if len(full_text) > doc_cap:
+                    truncation_warnings.append(
+                        f"Datei '{name}' gekuerzt: nur die ersten {doc_cap:,} von "
+                        f"{len(full_text):,} Zeichen passen ins Context-Fenster "
+                        f"des Modells '{identifier}'.")
+                text = full_text[:doc_cap]
                 doc_chunks.append(f"Datei '{name}':\n```\n{text}\n```")
             elif _is_probably_text(raw):
-                text = raw.decode("utf-8", errors="replace")[:CHAT_MAX_DOC_CHARS]
+                full_text = raw.decode("utf-8", errors="replace")
+                if len(full_text) > doc_cap:
+                    truncation_warnings.append(
+                        f"Datei '{name}' gekuerzt: nur die ersten {doc_cap:,} von "
+                        f"{len(full_text):,} Zeichen passen ins Context-Fenster "
+                        f"des Modells '{identifier}'.")
+                text = full_text[:doc_cap]
                 doc_chunks.append(f"Datei '{name}':\n```\n{text}\n```")
             else:
                 raise HTTPException(status_code=415,
@@ -4339,11 +4596,9 @@ def _register_chat_routes(webapp: FastAPI) -> None:
         api_messages = [{"role": m["role"], "content": m.get("content", "")}
                         for m in chat["messages"]
                         if isinstance(m, dict) and m.get("role") in ("user", "assistant", "system")]
-        identifier = str(body.get("model") or _chat_slot_identifier(chat["category"], int(chat.get("slot", 0))))
 
-        port = os.getenv("PROXY_PORT") or str(_load_config().get("proxy", {}).get("port", 9001))
+        port = os.getenv("PROXY_PORT") or str(cfg_now.get("proxy", {}).get("port", 9001))
         url = f"http://127.0.0.1:{port}/v1/chat/completions"
-        cfg_now = _load_config()
         headers: Dict[str, str] = {}
         key = (os.getenv("ADMIN_TOKEN") or os.getenv("PROXY_API_KEY")
                or str(cfg_now.get("proxy", {}).get("api_key", "") or ""))
@@ -4353,6 +4608,8 @@ def _register_chat_routes(webapp: FastAPI) -> None:
         async def relay():
             """SSE-Relay ueber den generischen Agenten-Loop: streamt Content und
             Reasoning live durch, fuehrt Tool-Calls serverseitig aus."""
+            for w in truncation_warnings:
+                yield f"data: {json.dumps({'status': '⚠ ' + w})}\n\n"
             try:
                 async for ev in _chat_agent_loop(api_messages, url, headers, identifier, chat):
                     yield f"data: {json.dumps(ev)}\n\n"
@@ -4698,18 +4955,31 @@ def create_webui_app() -> FastAPI:
     @webapp.get("/api/logs")
     async def api_logs(request: Request, lines: int = 200, search: str = ""):
         """Gibt die letzten N Zeilen aus der Logdatei zurueck.
+
+        Benutzer-Trennung: jeder Log-Eintrag traegt einen '[user=NAME]'-Tag
+        (proxy.py). Regulare Benutzer sehen ausschliesslich ihre eigenen
+        Eintraege; der Admin sieht alle — einschliesslich System-Zeilen ohne
+        Benutzer-Tag. Das User-Fenster zeigt zusaetzlich die Aufloesung der
+        Benutzer-IDs (id -> Name).
+
         Optional: search filtert Zeilen (case-insensitive substring).
         """
         max_lines = min(max(lines, 10), 5000)
+        user = _current_user_from_request(request)
+        is_admin = bool(user and getattr(user, "is_admin", False))
+        own_name = str(getattr(user, "username", "")) if user is not None else ""
         try:
             log_path = Path(LOG_FILE)
             if not log_path.exists():
                 return JSONResponse(content={"lines": [], "total": 0, "file": str(log_path), "error": "Logdatei nicht gefunden"})
 
-            # Dateigroesse checken, nur das Ende lesen
+            # Dateigroesse checken, nur das Ende lesen. Fuer Nicht-Admins
+            # groeueer lesen, damit nach dem User-Filter genuegend Zeilen
+            # uebrig bleiben.
             file_size = log_path.stat().st_size
-            # Rough estimate: ~200 bytes per line, read enough to cover max_lines * 2
-            read_size = min(file_size, max_lines * 400 + 8192)
+            fetch_lines = max_lines if is_admin else max_lines * 10
+            # Rough estimate: ~200 bytes per line, read enough to cover fetch_lines * 2
+            read_size = min(file_size, fetch_lines * 400 + 8192)
             with open(log_path, "rb") as f:
                 if file_size > read_size:
                     f.seek(file_size - read_size)
@@ -4722,6 +4992,15 @@ def create_webui_app() -> FastAPI:
                 text = raw.decode("utf-8", errors="replace")
 
             all_lines = text.splitlines()
+
+            # Benutzer-Trennung: User sehen nur ihre eigenen Eintraege.
+            if not is_admin:
+                if own_name:
+                    all_lines = [l for l in all_lines
+                                 if _log_user_of_line(l) == own_name]
+                else:
+                    all_lines = []
+            # Admin sieht alles (eigene + fremde + System-Zeilen).
             # Nur die letzten max_lines behalten
             if len(all_lines) > max_lines:
                 all_lines = all_lines[-max_lines:]
@@ -4731,10 +5010,33 @@ def create_webui_app() -> FastAPI:
                 search_lower = search.lower()
                 all_lines = [l for l in all_lines if search_lower in l.lower()]
 
+            # Admin: Namensauflösung der im Log sichtbaren Benutzer.
+            users_seen: Dict[str, Any] = {}
+            if is_admin:
+                try:
+                    um = _users_module()
+                    store = um.get_store() if um is not None else None
+                    by_name = {}
+                    if store is not None:
+                        for u in store.list_users():
+                            by_name.setdefault(u.username, u)
+                    for l in all_lines:
+                        name = _log_user_of_line(l)
+                        if name and name not in users_seen:
+                            u = by_name.get(name)
+                            users_seen[name] = {
+                                "id": int(getattr(u, "id", 0)) if u is not None else None,
+                                "is_admin": bool(getattr(u, "is_admin", False)) if u is not None else (name == "admin"),
+                            }
+                except Exception:
+                    users_seen = {}
+
             return JSONResponse(content={
                 "lines": all_lines,
                 "total": len(all_lines),
                 "file": str(log_path),
+                "scope": "all" if is_admin else "own",
+                "users": users_seen,
             })
         except Exception as e:
             return JSONResponse(content={"lines": [], "total": 0, "file": str(LOG_FILE), "error": _safe_str(e)})
