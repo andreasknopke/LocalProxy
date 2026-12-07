@@ -820,6 +820,10 @@ _FOREIGN_PUNCT_RE = re.compile(r"[\u3000-\u303f]")
 # klebt, wird als Ausrutscher entfernt. 0 = aus.
 FOREIGN_CHAR_GUARD_WORD_MIN: int = int(
     os.getenv("FOREIGN_CHAR_GUARD_WORD_MIN", "2"))
+# "Latin Guard": auch FREISTEHENDE CJK-Laeufe (von Leerzeichen umgeben)
+# entfernen, nicht nur die an lateinischen Text geklebten.
+FOREIGN_CHAR_GUARD_STANDALONE: bool = os.getenv(
+    "FOREIGN_CHAR_GUARD_STANDALONE", "1").lower() in {"1", "true", "yes", "y", "on"}
 # Zeichen, die zurueckgehalten werden, damit ein Lauf ueber Chunk-Grenzen
 # hinweg erkannt wird (max. Fremdwort-Laenge, die noch bereinigt wird).
 FOREIGN_CHAR_GUARD_WORD_HOLD: int = int(
@@ -850,33 +854,48 @@ def _foreign_run_glue(text: str, start: int, end: int) -> Tuple[bool, bool]:
     return (left, right)
 
 
-def _scrub_foreign_words(text: str, word_min: int = -1) -> str:
-    """Entfernt kurze CJK-Ausrutscher, die an lateinischen Text geklebt sind.
+def _scrub_foreign_words(text: str, word_min: int = -1,
+                         standalone: Optional[bool] = None) -> str:
+    """Entfernt CJK-Ausrutscher aus einem Text.
 
-    Ein frei stehendes Zitat ("das Wort 中国 bedeutet …") bleibt erhalten,
-    weil es von Leerzeichen umgeben ist. Nur an Buchstaben geklebte Laeufe
-    (der typische Modell-Ausrutscher mitten im Wort) werden entfernt —
-    inklusive der Bruecke "作者-Inserts" -> "Inserts"."""
+    Standard maessig werden nur an lateinischen Text geklebte Laeufe
+    entfernt ("叙事information" -> "information", "作者-Inserts" ->
+    "Inserts"). Mit `standalone=True` (Latin Guard) werden zusaetzlich
+    auch FREISTEHENDE Laeufe entfernt, die von Leerzeichen umgeben sind
+    ("das Wort 中国 bedeutet" -> "das Wort bedeutet")."""
     if not text:
         return text
     if word_min < 0:
         word_min = FOREIGN_CHAR_GUARD_WORD_MIN
+    if standalone is None:
+        standalone = FOREIGN_CHAR_GUARD_STANDALONE
     if word_min <= 0:
         return text
     out: List[str] = []
     last = 0
     changed = False
+    lstrip_next = False
     for m in _FOREIGN_CHAR_RUN_RE.finditer(text):
         run = m.group(0)
         if len(run) < word_min:
             continue
         glued_left, glued_right = _foreign_run_glue(text, m.start(), m.end())
-        if not (glued_left or glued_right):
+        if not (glued_left or glued_right) and not standalone:
             continue
-        out.append(text[last:m.start()])
+        seg = text[last:m.start()]
+        if lstrip_next:
+            seg = seg.lstrip(" \t")
+            lstrip_next = False
+        out.append(seg)
         if glued_left and glued_right:
             # Beidseitig an Buchstaben geklebt: Worttrennung erhalten.
             out.append(" ")
+        elif (standalone and m.start() > 0 and text[m.start() - 1] in " \t"
+              and m.end() < len(text) and text[m.end()] in " \t"):
+            # Freistehender Lauf zwischen Leerzeichen: genau ein Space bleibt.
+            out[-1] = out[-1].rstrip(" \t")
+            out.append(" ")
+            lstrip_next = True
         last = m.end()
         # Bindestrich-Bruecke mitnehmen, damit kein "-Inserts" uebrig bleibt.
         if (last < len(text) and text[last] in "-–—"
@@ -885,7 +904,10 @@ def _scrub_foreign_words(text: str, word_min: int = -1) -> str:
         changed = True
     if not changed:
         return text
-    out.append(text[last:])
+    tail = text[last:]
+    if lstrip_next:
+        tail = tail.lstrip(" \t")
+    out.append(tail)
     return "".join(out)
 
 
@@ -897,9 +919,12 @@ class _ForeignWordScrubber:
     Laeuft der Guard nicht (word_min <= 0), ist feed() ein Pass-Through."""
 
     def __init__(self, word_min: Optional[int] = None,
-                 hold: Optional[int] = None) -> None:
+                 hold: Optional[int] = None,
+                 standalone: Optional[bool] = None) -> None:
         self.word_min = (FOREIGN_CHAR_GUARD_WORD_MIN if word_min is None
                          else int(word_min))
+        self.standalone = (FOREIGN_CHAR_GUARD_STANDALONE if standalone is None
+                           else bool(standalone))
         self.hold = max(0, FOREIGN_CHAR_GUARD_WORD_HOLD if hold is None
                         else int(hold))
         self.buf = ""
@@ -913,7 +938,8 @@ class _ForeignWordScrubber:
             return ""
         if not self.active:
             return text
-        self.buf = _scrub_foreign_words(self.buf + text, self.word_min)
+        self.buf = _scrub_foreign_words(
+            self.buf + text, self.word_min, self.standalone)
         if len(self.buf) <= self.hold:
             return ""
         cut = len(self.buf) - self.hold
@@ -924,7 +950,8 @@ class _ForeignWordScrubber:
         if not self.active:
             out, self.buf = self.buf, ""
             return out
-        out, self.buf = _scrub_foreign_words(self.buf, self.word_min), ""
+        out = _scrub_foreign_words(self.buf, self.word_min, self.standalone)
+        self.buf = ""
         return out
 
 
@@ -1409,7 +1436,7 @@ def _apply_config_file() -> None:
     global FOREIGN_CHAR_GUARD_ENABLED, FOREIGN_CHAR_GUARD_MIN
     global FOREIGN_CHAR_GUARD_RATIO, FOREIGN_CHAR_GUARD_WINDOW
     global FOREIGN_CHAR_GUARD_MAX_RETRIES, FOREIGN_CHAR_GUARD_NOTE
-    global FOREIGN_CHAR_GUARD_WORD_MIN
+    global FOREIGN_CHAR_GUARD_WORD_MIN, FOREIGN_CHAR_GUARD_STANDALONE
     FOREIGN_CHAR_GUARD_ENABLED = bool(cfg.get("tokens", {}).get(
         "foreign_char_guard_enabled", FOREIGN_CHAR_GUARD_ENABLED))
     FOREIGN_CHAR_GUARD_MIN = int(cfg.get("tokens", {}).get(
@@ -1425,6 +1452,8 @@ def _apply_config_file() -> None:
         FOREIGN_CHAR_GUARD_NOTE = str(fc_note)
     FOREIGN_CHAR_GUARD_WORD_MIN = int(cfg.get("tokens", {}).get(
         "foreign_char_guard_word_min", FOREIGN_CHAR_GUARD_WORD_MIN))
+    FOREIGN_CHAR_GUARD_STANDALONE = bool(cfg.get("tokens", {}).get(
+        "foreign_char_guard_standalone", FOREIGN_CHAR_GUARD_STANDALONE))
 
     global READ_LOOP_THRESHOLD, READ_LOOP_INTERVENTION
     global READ_LOOP_FILE_THRESHOLD, READ_LOOP_FILE_WINDOW, READ_LOOP_FILE_KEEP
@@ -6834,8 +6863,9 @@ async def _outcome_with_foreign_guard(body: Dict[str, Any], outcome: Dict[str, A
     result = outcome.get("result", {}) or {}
     if not result.get("tool_calls"):
         content = result.get("content") or ""
-        cleaned = _strip_foreign_tail(
-            _scrub_foreign_words(content, _foreign_char_guard_word_min()))
+        cleaned = _strip_foreign_tail(_scrub_foreign_words(
+            content, _foreign_char_guard_word_min(),
+            standalone=_foreign_char_guard_standalone()))
         if cleaned != content:
             result["content"] = cleaned
             _log("Fremdzeichen-Guard (non-stream): Wort-Ausrutscher/"
@@ -7982,6 +8012,11 @@ def _foreign_char_guard_note() -> str:
 
 def _foreign_char_guard_word_min() -> int:
     return int(_tg("foreign_char_guard_word_min", FOREIGN_CHAR_GUARD_WORD_MIN))
+
+
+def _foreign_char_guard_standalone() -> bool:
+    return bool(_tg("foreign_char_guard_standalone",
+                    FOREIGN_CHAR_GUARD_STANDALONE))
 
 
 def _coworker_enabled_flag() -> bool:
@@ -9267,7 +9302,9 @@ async def _stream_backend_turn(body: Dict[str, Any], category: str,
         foreign_buf = ""
         # Entfernt kurze CJK-Ausrutscher mitten im Wort, bevor sie den
         # Client erreichen (haelt dafuer die letzten Zeichen zurueck).
-        foreign_scrub = _ForeignWordScrubber(_foreign_char_guard_word_min())
+        foreign_scrub = _ForeignWordScrubber(
+            _foreign_char_guard_word_min(),
+            standalone=_foreign_char_guard_standalone())
 
         # Prefix-Cache-Affinity: Konversationsschlüssel vor dem Turn berechnen.
         _conv_key = _conversation_key(body.get("messages", []))

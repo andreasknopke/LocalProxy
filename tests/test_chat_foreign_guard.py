@@ -146,10 +146,11 @@ def test_guard_restarts_round_with_clean_answer(monkeypatch):
     chat = _chat()
     events = asyncio.run(_run(chat, _fg()))
 
-    # Rewind-Event: fremde Chunks zurückgerissen.
-    rewinds = [e for e in events if "rewind" in e]
-    assert rewinds, events
-    assert rewinds[0]["rewind"] == 1  # der CJK-Chunk wird zurueckgerissen
+    # Latin Guard (standalone) entfernt den CJK-Lauf bereits vor dem
+    # Senden: der Nutzer sieht nie Fremdes, ein Rewind ist nicht noetig.
+    contents = "".join(e.get("content", "") for e in events if "content" in e)
+    assert CJK not in contents
+    assert not [e for e in events if "rewind" in e]
 
     # Hinweis-Message im zweiten Request-Payload.
     assert len(fc.payloads) == 2
@@ -185,10 +186,11 @@ def test_guard_gives_up_and_keeps_cleaned_content(monkeypatch):
     fc = _install(monkeypatch, [foreign, foreign])
     chat = _chat()
     events = asyncio.run(_run(chat, _fg(foreign_char_guard_max_retries=1)))
-    # Erstes Rewind sicher; nach dem zweiten fremden Lauf greift das
-    # Rundenlimit (Runden + Restarts), damit haengt der Loop — der
-    # final Content ist der verworfene/leere Prefix, nie der Fremdstext.
-    assert len([e for e in events if "rewind" in e]) >= 1
+    # Latin Guard scrubt den fremden Lauf vor dem Senden — der Nutzer
+    # sieht nie Fremdes; nach dem zweiten fremden Lauf greift das
+    # Rundenlimit (Runden + Restarts).
+    contents = "".join(e.get("content", "") for e in events if "content" in e)
+    assert CJK not in contents
     persisted = [m for m in chat["messages"] if m["role"] == "assistant"]
     for m in persisted:
         assert CJK not in m["content"]

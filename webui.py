@@ -438,6 +438,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "foreign_char_guard_window": 240,
         "foreign_char_guard_max_retries": 1,
         "foreign_char_guard_word_min": 2,
+        "foreign_char_guard_standalone": True,
         "foreign_char_guard_note": "",
         "coworker": {
             "enabled": True,
@@ -1837,7 +1838,12 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
       <div class="form-group">
         <label>Fremdwort-Bereinigung (Mindestlaenge, 0=aus)</label>
         <input type="number" id="foreign_char_guard_word_min" min="0" max="20">
-        <div class="hint">Entfernt kurze CJK-Ausrutscher mitten im Wort, z. B. „叙事information" → „information". Frei stehende Zitate bleiben erhalten. 0 = aus.</div>
+        <div class="hint">Entfernt kurze CJK-Ausrutscher mitten im Wort, z. B. „叙事information" → „information". 0 = aus.</div>
+      </div>
+      <div class="form-group">
+        <span>Latin Guard (auch freistehende Fremdzeichen entfernen)</span>
+        <label class="toggle"><input type="checkbox" id="foreign_char_guard_standalone" checked><span class="slider"></span></label>
+        <div class="hint">Auch von Leerzeichen umgebene CJK-Laeufe entfernen (z. B. „das Wort 中国 bedeutet" → „das Wort bedeutet"). Aus = nur an lateinischen Text geklebte Ausrutscher entfernen.</div>
       </div>
       <div class="form-group">
         <label>Sprach-Hinweis (optional)</label>
@@ -2504,6 +2510,7 @@ async function loadConfig() {
     document.getElementById('foreign_char_guard_window').value = tk.foreign_char_guard_window != null ? tk.foreign_char_guard_window : 240;
     document.getElementById('foreign_char_guard_max_retries').value = tk.foreign_char_guard_max_retries != null ? tk.foreign_char_guard_max_retries : 1;
     document.getElementById('foreign_char_guard_word_min').value = tk.foreign_char_guard_word_min != null ? tk.foreign_char_guard_word_min : 2;
+    document.getElementById('foreign_char_guard_standalone').checked = tk.foreign_char_guard_standalone !== false;
     document.getElementById('foreign_char_guard_note').value = tk.foreign_char_guard_note || '';
     const ls = tk.local_sampling || {};
     document.getElementById('local_temperature').value = ls.temperature != null ? ls.temperature : 0.7;
@@ -2661,6 +2668,7 @@ async function saveConfig() {
     foreign_char_guard_window: parseInt(document.getElementById('foreign_char_guard_window')?.value) || 240,
     foreign_char_guard_max_retries: parseInt(document.getElementById('foreign_char_guard_max_retries')?.value) || 1,
     foreign_char_guard_word_min: (v => Number.isFinite(v) && v >= 0 ? v : 2)(parseInt(document.getElementById('foreign_char_guard_word_min')?.value, 10)),
+    foreign_char_guard_standalone: document.getElementById('foreign_char_guard_standalone')?.checked ?? true,
     foreign_char_guard_note: document.getElementById('foreign_char_guard_note')?.value || '',
     coworker: {
       enabled: document.getElementById('coworker_enabled')?.checked ?? true,
@@ -4290,6 +4298,8 @@ def _chat_fg_cfg(fg_tokens: Optional[Dict[str, Any]]) -> Dict[str, Any]:
                                   getattr(mod, "FOREIGN_CHAR_GUARD_MAX_RETRIES", 1))),
         "word_min": int(_pick("foreign_char_guard_word_min",
                                getattr(mod, "FOREIGN_CHAR_GUARD_WORD_MIN", 2))),
+        "standalone": bool(_pick("foreign_char_guard_standalone",
+                                 getattr(mod, "FOREIGN_CHAR_GUARD_STANDALONE", True))),
         "note": str(_pick("foreign_char_guard_note",
                           getattr(mod, "FOREIGN_CHAR_GUARD_NOTE", "")) or ""),
     }
@@ -4367,7 +4377,7 @@ def _chat_word_scrubber(fg: Dict[str, Any]):
     scrub_cls = getattr(mod, "_ForeignWordScrubber", None)
     if scrub_cls is None:
         return None
-    return scrub_cls(word_min=wm)
+    return scrub_cls(word_min=wm, standalone=bool(fg.get("standalone", True)))
 
 
 def _chat_foreign_hint_text(snippet: str, fg: Dict[str, Any]) -> str:
@@ -5005,6 +5015,8 @@ def _register_chat_routes(webapp: FastAPI) -> None:
                 "foreign_char_guard_max_retries", 1)),
             "foreign_char_guard_word_min": int(_fg_tok_src.get(
                 "foreign_char_guard_word_min", 2)),
+            "foreign_char_guard_standalone": bool(_fg_tok_src.get(
+                "foreign_char_guard_standalone", True)),
             "foreign_char_guard_note": str(_fg_tok_src.get(
                 "foreign_char_guard_note", "") or ""),
         }

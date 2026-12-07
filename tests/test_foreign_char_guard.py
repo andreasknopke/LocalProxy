@@ -397,10 +397,17 @@ def test_scrub_removes_hyphen_bridge():
         "Gelegentliche Inserts hier."
 
 
-def test_scrub_keeps_standalone_citation():
-    """Frei stehendes Zitat bleibt erhalten (Leerzeichen beidseitig)."""
+def test_scrub_keeps_standalone_citation_when_off():
+    """Latin Guard aus: frei stehendes Zitat bleibt erhalten."""
     text = "Das Wort 中国 bedeutet China."
-    assert proxy._scrub_foreign_words(text) == text
+    assert proxy._scrub_foreign_words(text, standalone=False) == text
+
+
+def test_scrub_removes_standalone_citation_when_on():
+    """Latin Guard an: auch freistehende CJK-Laeufe werden entfernt."""
+    text = "Das Wort 中国 bedeutet China."
+    assert proxy._scrub_foreign_words(text, standalone=True) == \
+        "Das Wort bedeutet China."
 
 
 def test_scrub_respects_word_min():
