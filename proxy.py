@@ -2393,6 +2393,174 @@ def _extract_message_parts(result: Dict[str, Any]) -> Tuple[str, Optional[str], 
     return content, reasoning_content, tool_calls
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# DeepSeek Thinking-Mode Passback ── reasoning_content-Cache
+# ═══════════════════════════════════════════════════════════════════════════
+# DeepSeek verlangt im Thinking-Mode bei Requests mit `tools`, dass das
+# `reasoning_content` frueherer Assistant-Turns wieder mitgeschickt wird —
+# sonst HTTP 400 "The reasoning_content in the thinking mode must be passed
+# back to the API". VS Code Copilot behaelt reasoning_content nicht in der
+# History, daher cached der Proxy jede Reasoning-Antwort und injiziert sie
+# in Folge-Requests in die Assistant-Messages.
+
+REASONING_PASSBACK_TTL_SECONDS: float = float(os.getenv("REASONING_PASSBACK_TTL_SECONDS", "43200"))
+REASONING_PASSBACK_MAX_ENTRIES: int = int(os.getenv("REASONING_PASSBACK_MAX_ENTRIES", "4096"))
+
+_REASONING_PASSBACK_CACHE: Dict[str, Tuple[float, str]] = {}
+
+
+def _is_deepseek_backend(cat: Dict[str, Any]) -> bool:
+    model = str(cat.get("model_name") or "").lower()
+    url = str(cat.get("api_url") or "").lower()
+    return "deepseek" in model or "deepseek" in url
+
+
+def _is_deepseek_model_name(model_name: Any) -> bool:
+    return "deepseek" in str(model_name or "").lower()
+
+
+def _deepseek_supports_thinking_toggle(cat: Dict[str, Any]) -> bool:
+    # Nur der echte DeepSeek-Endpoint versteht `thinking: {type: ...}`;
+    # selbstgehostete vLLM-/Gateway-Endpoints wuerden das Feld ggf. ablehnen.
+    return "deepseek" in str(cat.get("api_url") or "").lower()
+
+
+def _is_reasoning_passback_error(err_detail: str) -> bool:
+    d = (err_detail or "").lower()
+    return "reasoning_content" in d and (
+        "passed back" in d or "must be passed" in d or "thinking mode" in d)
+
+
+def _reasoning_message_keys(message: Dict[str, Any]) -> List[str]:
+    keys: List[str] = []
+    tcs = message.get("tool_calls")
+    if isinstance(tcs, list):
+        ids = sorted(str(tc.get("id")) for tc in tcs
+                     if isinstance(tc, dict) and tc.get("id"))
+        if ids:
+            keys.append("tc:" + ",".join(ids))
+    text = _message_text(message)
+    if text.strip():
+        digest = hashlib.blake2b(text.encode("utf-8"), digest_size=12).hexdigest()
+        keys.append("ct:" + digest)
+    return keys
+
+
+def _reasoning_cache_prune(now: Optional[float] = None) -> None:
+    now = time.time() if now is None else now
+    expired = [k for k, (ts, _v) in _REASONING_PASSBACK_CACHE.items()
+               if now - ts > REASONING_PASSBACK_TTL_SECONDS]
+    for key in expired:
+        _REASONING_PASSBACK_CACHE.pop(key, None)
+
+
+def _reasoning_passback_record(messages: Any,
+                               content: Any, tool_calls: Any,
+                               reasoning: Any) -> None:
+    if not isinstance(reasoning, str) or not reasoning:
+        return
+    if not isinstance(messages, (list, tuple)):
+        return
+    conv_key = _conversation_key(messages)
+    pseudo = {"content": content, "tool_calls": tool_calls}
+    keys = _reasoning_message_keys(pseudo)
+    if not keys:
+        return
+    now = time.time()
+    _reasoning_cache_prune(now)
+    for key in keys:
+        cache_key = f"{conv_key}|{key}"
+        _REASONING_PASSBACK_CACHE.pop(cache_key, None)
+        _REASONING_PASSBACK_CACHE[cache_key] = (now, reasoning)
+    while len(_REASONING_PASSBACK_CACHE) > max(1, REASONING_PASSBACK_MAX_ENTRIES):
+        oldest = next(iter(_REASONING_PASSBACK_CACHE))
+        _REASONING_PASSBACK_CACHE.pop(oldest, None)
+
+
+def _reasoning_passback_inject(messages: Any, conv_key: Optional[str] = None) -> int:
+    """Traegt gecachtes reasoning_content in Assistant-Messages ohne solches ein."""
+    if not isinstance(messages, list) or not messages:
+        return 0
+    if conv_key is None:
+        conv_key = _conversation_key(messages)
+    now = time.time()
+    _reasoning_cache_prune(now)
+    injected = 0
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        if msg.get("reasoning_content"):
+            continue
+        for key in _reasoning_message_keys(msg):
+            entry = _REASONING_PASSBACK_CACHE.get(f"{conv_key}|{key}")
+            if not entry:
+                continue
+            ts, reasoning = entry
+            if now - ts <= REASONING_PASSBACK_TTL_SECONDS and reasoning:
+                msg["reasoning_content"] = reasoning
+                injected += 1
+                break
+    return injected
+
+
+def _force_deepseek_thinking_off_payload(payload: Dict[str, Any], label: str) -> None:
+    removed = []
+    for key in ("reasoning_effort", "reasoning"):
+        if key in payload:
+            removed.append(f"{key}={payload.pop(key)!r}")
+    payload["thinking"] = {"type": "disabled"}
+    _log(f"DeepSeek Thinking-OFF ({label}): thinking.type=disabled"
+         + (f" ({', '.join(removed)})" if removed else ""))
+
+
+def _patch_deepseek_payload(payload: Dict[str, Any], cat: Dict[str, Any],
+                            category: str, force_no_thinking: bool = False) -> None:
+    """DeepSeek Thinking-Mode: reasoning_content-Passback reparieren.
+
+    1. Gecachtes reasoning_content in Assistant-Messages injizieren.
+    2. Wenn Thinking konfiguriert aus ist, `thinking.type=disabled` setzen.
+    3. Fehlt auf einem Assistant-Tool-Call-Turn das reasoning_content (z. B.
+       synthetisch von VS Code eingefuegt), Thinking fuer den Request
+       deaktivieren, statt in den HTTP-400-Passback-Fehler zu laufen.
+    """
+    if not _is_deepseek_backend(cat):
+        return
+    msgs = payload.get("messages")
+    if not isinstance(msgs, list):
+        msgs = []
+
+    has_tools = bool(payload.get("tools"))
+    if has_tools:
+        injected = _reasoning_passback_inject(msgs)
+        if injected:
+            _log(f"DeepSeek Passback: reasoning_content fuer {injected} "
+                 f"Assistant-Turn(s) aus Cache injiziert")
+
+    ctk = payload.get("chat_template_kwargs")
+    client_thinking = payload.get("thinking")
+    thinking_off = (
+        force_no_thinking
+        or (category == "local" and LOCAL_THINKING_OFF)
+        or (category == "coworker" and COWORKER_THINKING_OFF)
+        or (isinstance(ctk, dict) and ctk.get("enable_thinking") is False)
+        or str(payload.get("reasoning_effort", "")).strip().lower()
+           in ("none", "off", "disabled")
+        or (isinstance(client_thinking, dict)
+            and str(client_thinking.get("type", "")).strip().lower() == "disabled")
+    )
+    supports_toggle = _deepseek_supports_thinking_toggle(cat)
+    if supports_toggle and thinking_off:
+        _force_deepseek_thinking_off_payload(payload, "Thinking-OFF")
+
+    if not has_tools or not supports_toggle:
+        return
+    if not thinking_off and any(
+            isinstance(m, dict) and m.get("role") == "assistant"
+            and m.get("tool_calls") and not m.get("reasoning_content")
+            for m in msgs):
+        _force_deepseek_thinking_off_payload(payload, "Passback fehlt")
+
+
 def _is_tool_continuation(messages: Sequence[Dict[str, Any]]) -> bool:
     if not messages:
         return False
@@ -4105,6 +4273,10 @@ def _build_passthrough_payload(body: Dict[str, Any], category: str, def_idx: int
         _inject_coworker_tool(payload)
         _inject_coworker_nudge(payload)
 
+    # DeepSeek Thinking-Mode: reasoning_content-Passback reparieren (nach allen
+    # Tool-Injektionen, damit `tools` final bekannt ist).
+    _patch_deepseek_payload(payload, cat, category, force_no_thinking=force_no_thinking)
+
     return _clean_payload(payload, keep_tools=True, keep_top_k=False)
 
 
@@ -4394,6 +4566,46 @@ async def _call_single_model(body: Dict[str, Any], category: str, def_idx: int =
                         _log(f"   → Retry ohne reasoning_effort auch fehlgeschlagen: HTTP {response2.status_code}")
                 except Exception as retry_exc2:
                     _log(f"   → Retry ohne reasoning_effort Exception: {_safe_str(retry_exc2)}")
+            # DeepSeek Thinking-Mode: fehlendes reasoning_content im History-
+            # Passback (typisch bei VS Code) → erneut versuchen, notfalls mit
+            # deaktiviertem Thinking (dann verlangt die API keinen Passback).
+            if _is_reasoning_passback_error(err_detail):
+                _log(f"   → 400 deutet auf DeepSeek reasoning_content-Passback hin: {err_detail}")
+                payload_retry = copy.deepcopy(payload)
+                retry_msgs = payload_retry.get("messages", [])
+                injected = (_reasoning_passback_inject(retry_msgs)
+                            if isinstance(retry_msgs, list) else 0)
+                supports_toggle = _deepseek_supports_thinking_toggle(cat)
+                if injected:
+                    _log(f"   → {injected} reasoning_content aus Cache nachgetragen")
+                if supports_toggle:
+                    _force_deepseek_thinking_off_payload(payload_retry, "Passback-400")
+                if injected or supports_toggle:
+                    _log("   → Retry mit reasoning_content-Passback/Thinking-OFF...")
+                    try:
+                        async with httpx.AsyncClient(timeout=_http_timeout) as client:
+                            response2 = await client.post(
+                                api_url, json=payload_retry, headers=_api_headers(api_key),
+                            )
+                        if response2.status_code == 200:
+                            result = response2.json()
+                            message = _extract_choice_message(result)
+                            content, reasoning_content, tool_calls = _extract_message_parts(result)
+                            content, tool_calls = _repair_tool_calls_from_text(content, tool_calls)
+                            _log("   → Retry nach reasoning_content-Passback ERFOLGREICH!")
+                            return {
+                                "category": category, "def_idx": def_idx, "status": "ok",
+                                "content": content, "message": message,
+                                "tool_calls": tool_calls, "reasoning_content": reasoning_content,
+                                "duration_seconds": time.perf_counter() - started,
+                                "usage": result.get("usage"),
+                                "trigger_fallback": False,
+                            }
+                        _log(f"   → Retry nach reasoning_content-Passback auch fehlgeschlagen: "
+                             f"HTTP {response2.status_code}")
+                    except Exception as retry_exc_rp:
+                        _log(f"   → Retry nach reasoning_content-Passback Exception: "
+                             f"{_safe_str(retry_exc_rp)}")
         elif response.status_code == 429:
             ra = _retry_after_seconds(response.status_code, getattr(response, "headers", {}))
             _start_cooldown(category, def_idx, duration_override=ra)
@@ -8349,6 +8561,10 @@ async def _handle_chat_completion(body: Dict[str, Any]) -> JSONResponse | Stream
     #     if resp_reasons:
     #         ... (siehe Git-History)
 
+    if _is_deepseek_model_name(used_model):
+        _reasoning_passback_record(body.get("messages", msgs), content,
+                                   tool_calls, result.get("reasoning_content"))
+
     response_payload = _build_response_payload(body, content, [result])
     _spawn(_hindsight.retain_async(body, content))
     io_log_final(response_payload)
@@ -8438,6 +8654,10 @@ async def _stream_events(body: Dict[str, Any], category: str,
 
     if outcome.get("all_failed"):
         content = f"[Proxy: ALLE Fallbacks fehlgeschlagen]\n{content}"
+
+    if _is_deepseek_model_name(used_model):
+        _reasoning_passback_record(body.get("messages", []), content,
+                                   tool_calls, reasoning_content)
 
     # Response-Level Loop-Retry (streaming): Laguna-spezifisch, derzeit
     # auskommentiert (Laguna nicht mehr im Einsatz).
@@ -9075,6 +9295,7 @@ async def _stream_single_model_events(body: Dict[str, Any], category: str, def_i
 
             try:
                 image_retry_done = False
+                reasoning_retry_done = False
                 while response.status_code != 200:
                     err_detail = await _read_stream_error(response)
                     io_log_backend_response(req_id, model, {
@@ -9114,6 +9335,39 @@ async def _stream_single_model_events(body: Dict[str, Any], category: str, def_i
                             entered = True
                             continue
                         _log("   → 400 image_url: keine messages im Payload, kein Retry")
+
+                    # DeepSeek Thinking-Mode: fehlendes reasoning_content im
+                    # History-Passback → einmal mit Thinking-OFF (und ggf.
+                    # nachgetragenem Cache-Reasoning) neu oeffnen.
+                    if (response.status_code == 400 and not reasoning_retry_done
+                            and _is_reasoning_passback_error(err_detail)):
+                        payload_retry = copy.deepcopy(payload)
+                        retry_msgs = payload_retry.get("messages", [])
+                        injected = (_reasoning_passback_inject(retry_msgs)
+                                    if isinstance(retry_msgs, list) else 0)
+                        supports_toggle = _deepseek_supports_thinking_toggle(
+                            defs[def_idx] if def_idx < len(defs) else {})
+                        if injected or supports_toggle:
+                            reasoning_retry_done = True
+                            if entered and stream_ctx is not None:
+                                try:
+                                    await stream_ctx.__aexit__(None, None, None)
+                                except Exception:
+                                    pass
+                                entered = False
+                                stream_ctx = None
+                            if injected:
+                                _log(f"   → {injected} reasoning_content aus Cache nachgetragen")
+                            if supports_toggle:
+                                _force_deepseek_thinking_off_payload(payload_retry, "Stream-Passback-400")
+                            _log("   → 400 reasoning_content-Passback: Stream-Retry mit "
+                                 "Passback/Thinking-OFF...")
+                            payload = payload_retry
+                            stream_ctx = client.stream("POST", api_url, json=payload,
+                                                       headers=_api_headers(api_key))
+                            response = await stream_ctx.__aenter__()
+                            entered = True
+                            continue
 
                     duration = time.perf_counter() - started
                     _finish_active_call(req_id, "error", {"duration_seconds": duration, "error": err_detail})
@@ -9765,6 +10019,12 @@ async def _stream_local_events(body: Dict[str, Any], category: str,
             return
 
         tool_calls = _finalize_stream_tool_calls(state)
+
+        if _is_deepseek_model_name(model):
+            _reasoning_passback_record(body.get("messages", []),
+                                       state.get("content") or "",
+                                       tool_calls or [],
+                                       state.get("reasoning") or "")
 
         # ── Keine Tool-Calls: Turn normal beenden ──
         if not tool_calls:

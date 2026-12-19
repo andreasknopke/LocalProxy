@@ -2065,3 +2065,192 @@ def test_build_passthrough_payload_execution_rules_when_delegation_enabled_no_fo
                                                         "parameters": {}}}]}
     payload = proxy._build_passthrough_payload(body, "local", 0)
     assert "[EXECUTION RULES]" in payload["messages"][0]["content"]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 8. DeepSeek Thinking-Mode Passback (reasoning_content)
+# ═══════════════════════════════════════════════════════════════════════════
+
+_REASONING_PASSBACK_400 = {
+    "error": {
+        "message": "The reasoning_content in the thinking mode must be passed back "
+                   "to the API. (request_id: 03cf5902-b28d-4ae0-bdd1-fa3385a795a0)"
+    }
+}
+_DEEPSEEK_TOOLS = [{"type": "function",
+                    "function": {"name": "read_file", "parameters": {}}}]
+
+
+def _deepseek_cat(api_url="https://api.deepseek.com/v1/chat/completions",
+                  model="deepseek-flash"):
+    return {"api_url": api_url, "api_key": "", "model_name": model,
+            "max_tokens": 4096, "timeout_seconds": 5,
+            "use_max_completion_tokens": False, "is_vision": False,
+            "retry_on_timeout": 0}
+
+
+def _deepseek_setup(monkeypatch, **kwargs):
+    cat = _deepseek_cat(**kwargs)
+    monkeypatch.setattr(proxy, "_MODEL_CATEGORIES", {
+        "local": {**cat, "model_name": "qwen-local"},
+        "light": [cat],
+    })
+    monkeypatch.setattr(proxy, "LOCAL_THINKING_MODE", "passthrough")
+    monkeypatch.setattr(proxy, "LOCAL_THINKING_OFF", False)
+    monkeypatch.setattr(proxy, "COWORKER_THINKING_OFF", False)
+    monkeypatch.setattr(proxy, "IO_TRACE_ENABLED", False)
+    monkeypatch.setattr(proxy, "DEBUG_ENABLED", False)
+    proxy._REASONING_PASSBACK_CACHE.clear()
+
+
+def _deepseek_tool_call_history():
+    tcs = [{"id": "call_00_deepseek_1", "type": "function",
+            "function": {"name": "read_file", "arguments": '{"path":"a.py"}'}}]
+    return tcs, [
+        {"role": "user", "content": "lies a.py"},
+        {"role": "assistant", "content": None, "tool_calls": tcs},
+        {"role": "tool", "tool_call_id": "call_00_deepseek_1", "content": "print(1)"},
+    ]
+
+
+def test_deepseek_passback_injects_cached_reasoning_for_tool_call(monkeypatch):
+    """Gecachtes reasoning_content wird in den Assistant-Tool-Call injiziert."""
+    _deepseek_setup(monkeypatch)
+    tcs, history = _deepseek_tool_call_history()
+    proxy._reasoning_passback_record(history, "", tcs, "Ich muss a.py lesen.")
+
+    body = {"model": "deepseek-flash",
+            "messages": history + [{"role": "user", "content": "weiter"}],
+            "tools": _DEEPSEEK_TOOLS}
+    payload = proxy._build_passthrough_payload(body, "light", 0)
+    asst = [m for m in payload["messages"] if m.get("role") == "assistant"][0]
+    assert asst["reasoning_content"] == "Ich muss a.py lesen."
+    assert payload.get("thinking") != {"type": "disabled"}
+    # Original-Request bleibt unberuehrt (deepcopy im Builder)
+    assert "reasoning_content" not in body["messages"][1]
+
+
+def test_deepseek_passback_injects_cached_reasoning_for_text_turn(monkeypatch):
+    """Auch reine Text-Turns ohne Tool-Calls werden per Content-Hash gematcht."""
+    _deepseek_setup(monkeypatch)
+    history = [
+        {"role": "user", "content": "hallo"},
+        {"role": "assistant", "content": "Hallo! Wie kann ich helfen?"},
+    ]
+    proxy._reasoning_passback_record(history, "Hallo! Wie kann ich helfen?",
+                                     None, "Der User begruesst mich.")
+    body = {"model": "deepseek-flash",
+            "messages": history + [{"role": "user", "content": "lies a.py"}],
+            "tools": _DEEPSEEK_TOOLS}
+    payload = proxy._build_passthrough_payload(body, "light", 0)
+    asst = [m for m in payload["messages"] if m.get("role") == "assistant"][0]
+    assert asst["reasoning_content"] == "Der User begruesst mich."
+    assert payload.get("thinking") != {"type": "disabled"}
+
+
+def test_deepseek_passback_missing_toolcall_reasoning_disables_thinking(monkeypatch):
+    """Fehlt das reasoning_content (z. B. synthetischer VS-Code-Tool-Call),
+    wird Thinking fuer den Request deaktiviert statt in einen 400 zu laufen."""
+    _deepseek_setup(monkeypatch)
+    tcs, history = _deepseek_tool_call_history()  # nichts im Cache
+    body = {"model": "deepseek-flash",
+            "messages": history + [{"role": "user", "content": "weiter"}],
+            "tools": _DEEPSEEK_TOOLS, "reasoning_effort": "high"}
+    payload = proxy._build_passthrough_payload(body, "light", 0)
+    assert payload["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in payload
+
+
+def test_deepseek_passback_does_not_touch_non_deepseek_model(monkeypatch):
+    """Andere Modelle behalten reasoning_effort und bekommen kein thinking-Feld."""
+    _deepseek_setup(monkeypatch, api_url="https://api.openai.com/v1/chat/completions",
+                    model="gpt-4.1-mini")
+    _tcs, history = _deepseek_tool_call_history()
+    body = {"model": "gpt-4.1-mini",
+            "messages": history + [{"role": "user", "content": "weiter"}],
+            "tools": _DEEPSEEK_TOOLS, "reasoning_effort": "high"}
+    payload = proxy._build_passthrough_payload(body, "light", 0)
+    assert "thinking" not in payload
+    assert payload.get("reasoning_effort") == "high"
+
+
+def test_deepseek_thinking_mode_none_disables_thinking(monkeypatch):
+    """Thinking-Mode 'none' muss fuer DeepSeek thinking.type=disabled setzen."""
+    _deepseek_setup(monkeypatch)
+    monkeypatch.setattr(proxy, "LOCAL_THINKING_MODE", "none")
+    body = {"model": "deepseek-flash",
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "high"}
+    payload = proxy._build_passthrough_payload(body, "light", 0)
+    assert payload["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in payload
+
+
+def test_call_single_model_retries_after_deepseek_passback_400(monkeypatch):
+    """HTTP 400 reasoning_content-Passback → Retry mit Thinking-OFF."""
+    _deepseek_setup(monkeypatch)
+    posted: List[Dict[str, Any]] = []
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            posted.append(json)
+            if len(posted) == 1:
+                return _FakeJsonResp(_REASONING_PASSBACK_400, 400)
+            return _FakeJsonResp(_OK_CHOICE)
+
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", FakeClient)
+    body = {"messages": [{"role": "user", "content": "hi"}],
+            "tools": _DEEPSEEK_TOOLS, "reasoning_effort": "high"}
+    res = asyncio.run(proxy._call_single_model(body, "light", inject_hindsight=False))
+    assert res["status"] == "ok", res
+    assert len(posted) == 2
+    assert "thinking" not in posted[0]
+    assert posted[1]["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in posted[1]
+
+
+def test_stream_single_model_retries_after_deepseek_passback_400(monkeypatch):
+    """Stream-Pfad: 400 reasoning_content-Passback → einmal neu oeffnen mit
+    deaktiviertem Thinking und den Antwort-Stream normal durchreichen."""
+    _deepseek_setup(monkeypatch)
+    posted: List[Dict[str, Any]] = []
+    responses = [
+        _FakeStreamResp(400, _REASONING_PASSBACK_400),
+        _FakeStreamResp(200, {}, lines=[
+            'data: {"choices":[{"delta":{"content":"hi"},"index":0}]}',
+            "data: [DONE]",
+        ]),
+    ]
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        def stream(self, method, url, json=None, headers=None):
+            posted.append(json)
+            return _FakeStreamCtx(responses.pop(0))
+
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", FakeClient)
+    body = {"messages": [{"role": "user", "content": "hi"}],
+            "tools": _DEEPSEEK_TOOLS, "reasoning_effort": "high"}
+    events = asyncio.run(_collect_events(
+        proxy._stream_single_model_events(body, "light", inject_hindsight=False)))
+    assert len(posted) == 2
+    assert posted[1]["thinking"] == {"type": "disabled"}
+    assert any(e.get("type") == "done" for e in events)
+    assert not any(e.get("type") == "error" for e in events)

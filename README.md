@@ -113,6 +113,15 @@ streamt der Proxy bei `--local` das Backend live mit `stream=True`:
   `reasoning_content` (DeepSeek/vLLM-Qwen3-Parser), `reasoning` (Ollama/LM
   Studio, auch als Liste/Objekt), `thinking` oder `<think>...</think>`-Tags im
   content (vLLM Qwen3 mit `preserve_thinking`).
+- **DeepSeek Thinking-Mode (`reasoning_content`-Passback)**: Bei Requests mit
+  `tools` verlangt DeepSeek, dass das `reasoning_content` frueherer
+  Assistant-Turns wieder mitgesendet wird (sonst HTTP 400 `The reasoning_content
+  in the thinking mode must be passed back to the API`). VS Code Copilot behaelt
+  es nicht in der History — der Proxy cached das Reasoning pro Antwort und
+  injiziert es in Folge-Requests. Fehlt es fuer einen Assistant-Tool-Call (z. B.
+  synthetisch von VS Code eingefuegt), wird fuer den Request
+  `thinking: {"type": "disabled"}` gesetzt; ein 400-Passback-Fehler wird
+  zusaetzlich per Retry mit Thinking-OFF abgefangen.
 - **Co-Worker-Delegation wird per Stream-Inject sichtbar gemacht:**
   1. `[Proxy] Delegation an Co-Worker: <task>…` — sobald übergeben wird
   2. das **Reasoning des Co-Workers streamt live als eigener Reasoning-Context**
