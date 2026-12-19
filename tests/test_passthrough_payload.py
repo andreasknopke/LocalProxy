@@ -2148,17 +2148,43 @@ def test_deepseek_passback_injects_cached_reasoning_for_text_turn(monkeypatch):
     assert payload.get("thinking") != {"type": "disabled"}
 
 
-def test_deepseek_passback_missing_toolcall_reasoning_disables_thinking(monkeypatch):
-    """Fehlt das reasoning_content (z. B. synthetischer VS-Code-Tool-Call),
-    wird Thinking fuer den Request deaktiviert statt in einen 400 zu laufen."""
+def test_deepseek_passback_missing_toolcall_reasoning_gets_empty_string(monkeypatch):
+    """Fehlt das reasoning_content (z. B. synthetischer VS-Code-Tool-Call oder
+    History von vor dem Proxy-Start), wird es mit Leerstring ergaenzt statt
+    Thinking zu deaktivieren (Thinking-OFF kann Tool-Loops ausloesen)."""
     _deepseek_setup(monkeypatch)
     tcs, history = _deepseek_tool_call_history()  # nichts im Cache
     body = {"model": "deepseek-flash",
             "messages": history + [{"role": "user", "content": "weiter"}],
             "tools": _DEEPSEEK_TOOLS, "reasoning_effort": "high"}
     payload = proxy._build_passthrough_payload(body, "light", 0)
-    assert payload["thinking"] == {"type": "disabled"}
-    assert "reasoning_effort" not in payload
+    asst = [m for m in payload["messages"] if m.get("role") == "assistant"][0]
+    assert asst["reasoning_content"] == ""
+    assert payload.get("thinking") != {"type": "disabled"}
+    assert payload.get("reasoning_effort") == "high"
+
+
+def test_deepseek_passback_mixed_cached_and_missing_reasoning(monkeypatch):
+    """Gemischte History: gecachtes Reasoning wird injiziert, fehlendes mit
+    Leerstring ergaenzt — Thinking bleibt in beiden Faellen aktiv."""
+    _deepseek_setup(monkeypatch)
+    tcs, history = _deepseek_tool_call_history()
+    proxy._reasoning_passback_record(history, "", tcs, "Ich muss a.py lesen.")
+    second_tcs = [{"id": "call_00_deepseek_2", "type": "function",
+                   "function": {"name": "read_file", "arguments": '{"path":"b.py"}'}}]
+    history += [
+        {"role": "assistant", "content": "Lese a.py.", "reasoning_content": None},
+        {"role": "user", "content": "lies b.py"},
+        {"role": "assistant", "content": None, "tool_calls": second_tcs},
+        {"role": "tool", "tool_call_id": "call_00_deepseek_2", "content": "print(2)"},
+    ]
+    body = {"model": "deepseek-flash", "messages": history, "tools": _DEEPSEEK_TOOLS}
+    payload = proxy._build_passthrough_payload(body, "light", 0)
+    assts = [m for m in payload["messages"] if m.get("role") == "assistant"]
+    assert assts[0]["reasoning_content"] == "Ich muss a.py lesen."
+    assert assts[1]["reasoning_content"] == ""
+    assert assts[2]["reasoning_content"] == ""
+    assert payload.get("thinking") != {"type": "disabled"}
 
 
 def test_deepseek_passback_does_not_touch_non_deepseek_model(monkeypatch):
@@ -2187,8 +2213,12 @@ def test_deepseek_thinking_mode_none_disables_thinking(monkeypatch):
 
 
 def test_call_single_model_retries_after_deepseek_passback_400(monkeypatch):
-    """HTTP 400 reasoning_content-Passback → Retry mit Thinking-OFF."""
-    _deepseek_setup(monkeypatch)
+    """HTTP 400 reasoning_content-Passback → Retry ergaenzt fehlendes
+    reasoning_content mit Leerstring, Thinking bleibt aktiv."""
+    # Gateway-URL ohne 'deepseek': proaktives Passback-Patching greift nicht,
+    # der 400-Retry muss das fehlende reasoning_content ergaenzen.
+    _deepseek_setup(monkeypatch,
+                    api_url="https://gateway.example.com/v1/chat/completions")
     posted: List[Dict[str, Any]] = []
 
     class FakeClient:
@@ -2208,20 +2238,25 @@ def test_call_single_model_retries_after_deepseek_passback_400(monkeypatch):
             return _FakeJsonResp(_OK_CHOICE)
 
     monkeypatch.setattr(proxy.httpx, "AsyncClient", FakeClient)
-    body = {"messages": [{"role": "user", "content": "hi"}],
+    _tcs, history = _deepseek_tool_call_history()
+    body = {"model": "deepseek-flash", "messages": history,
             "tools": _DEEPSEEK_TOOLS, "reasoning_effort": "high"}
     res = asyncio.run(proxy._call_single_model(body, "light", inject_hindsight=False))
     assert res["status"] == "ok", res
     assert len(posted) == 2
-    assert "thinking" not in posted[0]
-    assert posted[1]["thinking"] == {"type": "disabled"}
-    assert "reasoning_effort" not in posted[1]
+    asst0 = [m for m in posted[0]["messages"] if m.get("role") == "assistant"][0]
+    assert "reasoning_content" not in asst0
+    asst1 = [m for m in posted[1]["messages"] if m.get("role") == "assistant"][0]
+    assert asst1["reasoning_content"] == ""
+    assert "thinking" not in posted[1]
+    assert posted[1].get("reasoning_effort") == "high"
 
 
 def test_stream_single_model_retries_after_deepseek_passback_400(monkeypatch):
     """Stream-Pfad: 400 reasoning_content-Passback → einmal neu oeffnen mit
-    deaktiviertem Thinking und den Antwort-Stream normal durchreichen."""
-    _deepseek_setup(monkeypatch)
+    Leerstring-Passback (Thinking bleibt aktiv) und Stream normal durchreichen."""
+    _deepseek_setup(monkeypatch,
+                    api_url="https://gateway.example.com/v1/chat/completions")
     posted: List[Dict[str, Any]] = []
     responses = [
         _FakeStreamResp(400, _REASONING_PASSBACK_400),
@@ -2246,11 +2281,14 @@ def test_stream_single_model_retries_after_deepseek_passback_400(monkeypatch):
             return _FakeStreamCtx(responses.pop(0))
 
     monkeypatch.setattr(proxy.httpx, "AsyncClient", FakeClient)
-    body = {"messages": [{"role": "user", "content": "hi"}],
+    _tcs, history = _deepseek_tool_call_history()
+    body = {"model": "deepseek-flash", "messages": history,
             "tools": _DEEPSEEK_TOOLS, "reasoning_effort": "high"}
     events = asyncio.run(_collect_events(
         proxy._stream_single_model_events(body, "light", inject_hindsight=False)))
     assert len(posted) == 2
-    assert posted[1]["thinking"] == {"type": "disabled"}
+    asst1 = [m for m in posted[1]["messages"] if m.get("role") == "assistant"][0]
+    assert asst1["reasoning_content"] == ""
+    assert "thinking" not in posted[1]
     assert any(e.get("type") == "done" for e in events)
     assert not any(e.get("type") == "error" for e in events)

@@ -2503,6 +2503,27 @@ def _reasoning_passback_inject(messages: Any, conv_key: Optional[str] = None) ->
     return injected
 
 
+def _deepseek_fill_missing_reasoning(messages: Any) -> int:
+    """Ergaenzt fehlendes reasoning_content bei Assistant-Turns mit Leerstring.
+
+    DeepSeek verlangt im Thinking-Mode bei Requests mit `tools`, dass
+    Assistant-Turns reasoning_content tragen (sonst HTTP 400). Ein leerer
+    String wird von der API akzeptiert und laesst das Thinking aktiv — anders
+    als `thinking.type=disabled`, das agentische Tool-Loops ausloesen kann.
+    """
+    if not isinstance(messages, list):
+        return 0
+    filled = 0
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        if isinstance(msg.get("reasoning_content"), str):
+            continue
+        msg["reasoning_content"] = ""
+        filled += 1
+    return filled
+
+
 def _force_deepseek_thinking_off_payload(payload: Dict[str, Any], label: str) -> None:
     removed = []
     for key in ("reasoning_effort", "reasoning"):
@@ -2517,24 +2538,16 @@ def _patch_deepseek_payload(payload: Dict[str, Any], cat: Dict[str, Any],
                             category: str, force_no_thinking: bool = False) -> None:
     """DeepSeek Thinking-Mode: reasoning_content-Passback reparieren.
 
-    1. Gecachtes reasoning_content in Assistant-Messages injizieren.
-    2. Wenn Thinking konfiguriert aus ist, `thinking.type=disabled` setzen.
-    3. Fehlt auf einem Assistant-Tool-Call-Turn das reasoning_content (z. B.
-       synthetisch von VS Code eingefuegt), Thinking fuer den Request
-       deaktivieren, statt in den HTTP-400-Passback-Fehler zu laufen.
+    1. Wenn Thinking explizit aus ist, `thinking.type=disabled` setzen.
+    2. Sonst gecachtes reasoning_content in Assistant-Messages injizieren und
+       fehlende Werte (z. B. von VS Code entfernte oder synthetische Tool-Call-
+       Turns) mit einem Leerstring ergaenzen. Thinking bleibt dabei aktiv.
     """
     if not _is_deepseek_backend(cat):
         return
     msgs = payload.get("messages")
     if not isinstance(msgs, list):
         msgs = []
-
-    has_tools = bool(payload.get("tools"))
-    if has_tools:
-        injected = _reasoning_passback_inject(msgs)
-        if injected:
-            _log(f"DeepSeek Passback: reasoning_content fuer {injected} "
-                 f"Assistant-Turn(s) aus Cache injiziert")
 
     ctk = payload.get("chat_template_kwargs")
     client_thinking = payload.get("thinking")
@@ -2551,14 +2564,15 @@ def _patch_deepseek_payload(payload: Dict[str, Any], cat: Dict[str, Any],
     supports_toggle = _deepseek_supports_thinking_toggle(cat)
     if supports_toggle and thinking_off:
         _force_deepseek_thinking_off_payload(payload, "Thinking-OFF")
-
-    if not has_tools or not supports_toggle:
         return
-    if not thinking_off and any(
-            isinstance(m, dict) and m.get("role") == "assistant"
-            and m.get("tool_calls") and not m.get("reasoning_content")
-            for m in msgs):
-        _force_deepseek_thinking_off_payload(payload, "Passback fehlt")
+    if not payload.get("tools") or not supports_toggle or thinking_off:
+        return
+
+    injected = _reasoning_passback_inject(msgs)
+    filled = _deepseek_fill_missing_reasoning(msgs)
+    if injected or filled:
+        _log(f"DeepSeek Passback: {injected} reasoning_content aus Cache injiziert, "
+             f"{filled} fehlende mit Leerstring ergaenzt (Thinking bleibt aktiv)")
 
 
 def _is_tool_continuation(messages: Sequence[Dict[str, Any]]) -> bool:
@@ -4567,21 +4581,19 @@ async def _call_single_model(body: Dict[str, Any], category: str, def_idx: int =
                 except Exception as retry_exc2:
                     _log(f"   → Retry ohne reasoning_effort Exception: {_safe_str(retry_exc2)}")
             # DeepSeek Thinking-Mode: fehlendes reasoning_content im History-
-            # Passback (typisch bei VS Code) → erneut versuchen, notfalls mit
-            # deaktiviertem Thinking (dann verlangt die API keinen Passback).
+            # Passback (typisch bei VS Code) → gecachtes Reasoning nachtragen
+            # bzw. fehlende Werte mit Leerstring ergaenzen. Thinking bleibt an.
             if _is_reasoning_passback_error(err_detail):
                 _log(f"   → 400 deutet auf DeepSeek reasoning_content-Passback hin: {err_detail}")
                 payload_retry = copy.deepcopy(payload)
                 retry_msgs = payload_retry.get("messages", [])
                 injected = (_reasoning_passback_inject(retry_msgs)
                             if isinstance(retry_msgs, list) else 0)
-                supports_toggle = _deepseek_supports_thinking_toggle(cat)
-                if injected:
-                    _log(f"   → {injected} reasoning_content aus Cache nachgetragen")
-                if supports_toggle:
-                    _force_deepseek_thinking_off_payload(payload_retry, "Passback-400")
-                if injected or supports_toggle:
-                    _log("   → Retry mit reasoning_content-Passback/Thinking-OFF...")
+                filled = _deepseek_fill_missing_reasoning(retry_msgs)
+                if injected or filled:
+                    _log(f"   → {injected} reasoning_content aus Cache nachgetragen, "
+                         f"{filled} fehlende mit Leerstring ergaenzt")
+                    _log("   → Retry mit reasoning_content-Passback (Thinking bleibt aktiv)...")
                     try:
                         async with httpx.AsyncClient(timeout=_http_timeout) as client:
                             response2 = await client.post(
@@ -9337,17 +9349,16 @@ async def _stream_single_model_events(body: Dict[str, Any], category: str, def_i
                         _log("   → 400 image_url: keine messages im Payload, kein Retry")
 
                     # DeepSeek Thinking-Mode: fehlendes reasoning_content im
-                    # History-Passback → einmal mit Thinking-OFF (und ggf.
-                    # nachgetragenem Cache-Reasoning) neu oeffnen.
+                    # History-Passback → einmal mit nachgetragenem/leerem
+                    # reasoning_content neu oeffnen. Thinking bleibt aktiv.
                     if (response.status_code == 400 and not reasoning_retry_done
                             and _is_reasoning_passback_error(err_detail)):
                         payload_retry = copy.deepcopy(payload)
                         retry_msgs = payload_retry.get("messages", [])
                         injected = (_reasoning_passback_inject(retry_msgs)
                                     if isinstance(retry_msgs, list) else 0)
-                        supports_toggle = _deepseek_supports_thinking_toggle(
-                            defs[def_idx] if def_idx < len(defs) else {})
-                        if injected or supports_toggle:
+                        filled = _deepseek_fill_missing_reasoning(retry_msgs)
+                        if injected or filled:
                             reasoning_retry_done = True
                             if entered and stream_ctx is not None:
                                 try:
@@ -9356,12 +9367,10 @@ async def _stream_single_model_events(body: Dict[str, Any], category: str, def_i
                                     pass
                                 entered = False
                                 stream_ctx = None
-                            if injected:
-                                _log(f"   → {injected} reasoning_content aus Cache nachgetragen")
-                            if supports_toggle:
-                                _force_deepseek_thinking_off_payload(payload_retry, "Stream-Passback-400")
+                            _log(f"   → {injected} reasoning_content aus Cache nachgetragen, "
+                                 f"{filled} fehlende mit Leerstring ergaenzt")
                             _log("   → 400 reasoning_content-Passback: Stream-Retry mit "
-                                 "Passback/Thinking-OFF...")
+                                 "reasoning_content-Passback (Thinking bleibt aktiv)...")
                             payload = payload_retry
                             stream_ctx = client.stream("POST", api_url, json=payload,
                                                        headers=_api_headers(api_key))

@@ -118,10 +118,12 @@ streamt der Proxy bei `--local` das Backend live mit `stream=True`:
   Assistant-Turns wieder mitgesendet wird (sonst HTTP 400 `The reasoning_content
   in the thinking mode must be passed back to the API`). VS Code Copilot behaelt
   es nicht in der History — der Proxy cached das Reasoning pro Antwort und
-  injiziert es in Folge-Requests. Fehlt es fuer einen Assistant-Tool-Call (z. B.
-  synthetisch von VS Code eingefuegt), wird fuer den Request
-  `thinking: {"type": "disabled"}` gesetzt; ein 400-Passback-Fehler wird
-  zusaetzlich per Retry mit Thinking-OFF abgefangen.
+  injiziert es in Folge-Requests. Fehlt es fuer einen Assistant-Turn (z. B.
+  synthetisch von VS Code eingefuegt oder History von vor dem Proxy-Start),
+  ergaenzt der Proxy `reasoning_content: ""` — die API akzeptiert den
+  Leerstring, und das Thinking bleibt aktiv (Thinking-OFF kann agentische
+  Tool-Loops ausloesen). Ein 400-Passback-Fehler wird zusaetzlich per Retry
+  mit nachgetragenem bzw. leerem `reasoning_content` abgefangen.
 - **Co-Worker-Delegation wird per Stream-Inject sichtbar gemacht:**
   1. `[Proxy] Delegation an Co-Worker: <task>…` — sobald übergeben wird
   2. das **Reasoning des Co-Workers streamt live als eigener Reasoning-Context**
