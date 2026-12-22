@@ -2423,9 +2423,6 @@ def _extract_message_parts(result: Dict[str, Any]) -> Tuple[str, Optional[str], 
 
 REASONING_PASSBACK_TTL_SECONDS: float = float(os.getenv("REASONING_PASSBACK_TTL_SECONDS", "43200"))
 REASONING_PASSBACK_MAX_ENTRIES: int = int(os.getenv("REASONING_PASSBACK_MAX_ENTRIES", "4096"))
-# Kontext-Bloat begrenzen: zu lange reasoning_content-Bloecke (auch vom
-# Client mitgeschickte) werden head+tail gekuerzt. 0 = deaktiviert.
-REASONING_PASSBACK_MAX_CHARS: int = int(os.getenv("REASONING_PASSBACK_MAX_CHARS", "4000"))
 
 _REASONING_PASSBACK_CACHE: Dict[str, Tuple[float, str]] = {}
 
@@ -2545,39 +2542,6 @@ def _deepseek_fill_missing_reasoning(messages: Any) -> int:
     return filled
 
 
-def _cap_reasoning_content(text: str, max_chars: int) -> str:
-    if max_chars <= 0 or len(text) <= max_chars:
-        return text
-    marker = "\n...\n"
-    keep = max_chars - len(marker)
-    if keep <= 0:
-        return text[:max_chars]
-    head = keep // 2
-    tail = keep - head
-    return text[:head] + marker + (text[-tail:] if tail > 0 else "")
-
-
-def _deepseek_cap_reasoning(messages: Any) -> int:
-    """Kuerzt zu lange reasoning_content-Werte auf REASONING_PASSBACK_MAX_CHARS.
-
-    DeepSeek verlangt das Feld im Thinking-Mode mit tools, aber nicht in voller
-    Laenge; einzelne Reasoning-Bloecke koennen zehntausende Zeichen lang sein
-    und blaehen jeden Folge-Request massiv auf.
-    """
-    if REASONING_PASSBACK_MAX_CHARS <= 0 or not isinstance(messages, list):
-        return 0
-    truncated = 0
-    for msg in messages:
-        if not isinstance(msg, dict) or msg.get("role") != "assistant":
-            continue
-        reasoning = msg.get("reasoning_content")
-        if isinstance(reasoning, str) and len(reasoning) > REASONING_PASSBACK_MAX_CHARS:
-            msg["reasoning_content"] = _cap_reasoning_content(
-                reasoning, REASONING_PASSBACK_MAX_CHARS)
-            truncated += 1
-    return truncated
-
-
 def _force_deepseek_thinking_off_payload(payload: Dict[str, Any], label: str) -> None:
     removed = []
     for key in ("reasoning_effort", "reasoning"):
@@ -2624,11 +2588,9 @@ def _patch_deepseek_payload(payload: Dict[str, Any], cat: Dict[str, Any],
 
     injected = _reasoning_passback_inject(msgs)
     filled = _deepseek_fill_missing_reasoning(msgs)
-    truncated = _deepseek_cap_reasoning(msgs)
-    if injected or filled or truncated:
+    if injected or filled:
         _log(f"DeepSeek Passback: {injected} reasoning_content aus Cache injiziert, "
-             f"{filled} fehlende mit Leerstring ergaenzt, {truncated} gekuerzt "
-             f"(max {REASONING_PASSBACK_MAX_CHARS} Zeichen; Thinking bleibt aktiv)")
+             f"{filled} fehlende mit Leerstring ergaenzt (Thinking bleibt aktiv)")
 
 
 def _is_tool_continuation(messages: Sequence[Dict[str, Any]]) -> bool:
@@ -4680,11 +4642,9 @@ async def _call_single_model(body: Dict[str, Any], category: str, def_idx: int =
                 injected = (_reasoning_passback_inject(retry_msgs)
                             if isinstance(retry_msgs, list) else 0)
                 filled = _deepseek_fill_missing_reasoning(retry_msgs)
-                truncated = _deepseek_cap_reasoning(retry_msgs)
-                if injected or filled or truncated:
+                if injected or filled:
                     _log(f"   → {injected} reasoning_content aus Cache nachgetragen, "
-                         f"{filled} fehlende mit Leerstring ergaenzt, "
-                         f"{truncated} gekuerzt")
+                         f"{filled} fehlende mit Leerstring ergaenzt")
                     _log("   → Retry mit reasoning_content-Passback (Thinking bleibt aktiv)...")
                     try:
                         async with httpx.AsyncClient(timeout=_http_timeout) as client:
@@ -9450,8 +9410,7 @@ async def _stream_single_model_events(body: Dict[str, Any], category: str, def_i
                         injected = (_reasoning_passback_inject(retry_msgs)
                                     if isinstance(retry_msgs, list) else 0)
                         filled = _deepseek_fill_missing_reasoning(retry_msgs)
-                        truncated = _deepseek_cap_reasoning(retry_msgs)
-                        if injected or filled or truncated:
+                        if injected or filled:
                             reasoning_retry_done = True
                             if entered and stream_ctx is not None:
                                 try:
@@ -9461,8 +9420,7 @@ async def _stream_single_model_events(body: Dict[str, Any], category: str, def_i
                                 entered = False
                                 stream_ctx = None
                             _log(f"   → {injected} reasoning_content aus Cache nachgetragen, "
-                                 f"{filled} fehlende mit Leerstring ergaenzt, "
-                                 f"{truncated} gekuerzt")
+                                 f"{filled} fehlende mit Leerstring ergaenzt")
                             _log("   → 400 reasoning_content-Passback: Stream-Retry mit "
                                  "reasoning_content-Passback (Thinking bleibt aktiv)...")
                             payload = payload_retry
