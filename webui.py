@@ -557,6 +557,12 @@ def _normalize_model_categories(cfg: Dict[str, Any]) -> None:
                 slot["timeout_seconds"] = float(slot.get("timeout_seconds", 180))
                 slot["use_max_completion_tokens"] = bool(slot.get("use_max_completion_tokens", False))
                 slot["is_vision"] = bool(slot.get("is_vision", False))
+                # Per-Modell Temperatur-Override: Schalter + Zielwert (Default aus)
+                slot["temperature_override_enabled"] = bool(slot.get("temperature_override_enabled", False))
+                try:
+                    slot["temperature_override"] = float(slot.get("temperature_override", 0.7))
+                except (TypeError, ValueError):
+                    slot["temperature_override"] = 0.7
     # local bleibt Single-Dict (kann aber auch schon Array sein → normalisieren)
     local_cat = cats.get("local")
     if isinstance(local_cat, list):
@@ -575,6 +581,13 @@ def _normalize_model_categories(cfg: Dict[str, Any]) -> None:
         loc.setdefault("retry_delay_seconds", 5)
         loc.setdefault("use_max_completion_tokens", False)
         loc.setdefault("is_vision", False)
+        loc.setdefault("temperature_override_enabled", False)
+        loc.setdefault("temperature_override", 0.7)
+        loc["temperature_override_enabled"] = bool(loc.get("temperature_override_enabled", False))
+        try:
+            loc["temperature_override"] = float(loc.get("temperature_override", 0.7))
+        except (TypeError, ValueError):
+            loc["temperature_override"] = 0.7
     # coworker bleibt ebenfalls Single-Dict (wie local)
     coworker_cat = cats.get("coworker")
     if isinstance(coworker_cat, list):
@@ -593,6 +606,13 @@ def _normalize_model_categories(cfg: Dict[str, Any]) -> None:
         cw.setdefault("retry_delay_seconds", 5)
         cw.setdefault("use_max_completion_tokens", False)
         cw.setdefault("is_vision", False)
+        cw.setdefault("temperature_override_enabled", False)
+        cw.setdefault("temperature_override", 0.7)
+        cw["temperature_override_enabled"] = bool(cw.get("temperature_override_enabled", False))
+        try:
+            cw["temperature_override"] = float(cw.get("temperature_override", 0.7))
+        except (TypeError, ValueError):
+            cw["temperature_override"] = 0.7
 
 
 def _load_config() -> Dict[str, Any]:
@@ -613,6 +633,7 @@ def _load_config() -> Dict[str, Any]:
             default_val = DEFAULT_CONFIG.get(section, {}).get(key)
             cfg[section][key] = _env_to_config_val(val, default_val)
 
+    _normalize_model_categories(cfg)
     _save_config(cfg)
     _log(f"config.json aus Env-Vars erzeugt: {CONFIG_PATH}")
     return cfg
@@ -1088,6 +1109,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
           <span>Vision (image_url Support)</span>
           <label class="toggle"><input type="checkbox" id="local_is_vision"><span class="slider"></span></label>
         </div>
+        <div class="row">
+          <div class="form-group">
+            <label>Temperatur-Override</label>
+            <div class="toggle-row" style="margin:0;padding:0;border:0">
+              <span>Aktiv (patcht temperature fuer dieses Modell)</span>
+              <label class="toggle"><input type="checkbox" id="local_temperature_override_enabled"><span class="slider"></span></label>
+            </div>
+            <div class="hint">Aus = Client-Einstellung (z.B. Copilot) bleibt unveraendert. An = temperature wird auf den Wert rechts gepatcht.</div>
+          </div>
+          <div class="form-group">
+            <label>Temperatur-Wert</label>
+            <input type="number" id="local_temperature_override" min="0" max="2" step="0.05" placeholder="0.7">
+            <div class="hint">Nur wirksam, wenn der Override aktiviert ist.</div>
+          </div>
+        </div>
         <div class="toggle-row">
           <span>Thinking OFF erzwingen (Reasoning deaktivieren — überschreibt Client-Request, Thinking Mode und Reasoning-Restart)</span>
           <label class="toggle"><input type="checkbox" id="local_thinking_off"><span class="slider"></span></label>
@@ -1145,6 +1181,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
         <div class="toggle-row">
           <span>Vision (image_url Support)</span>
           <label class="toggle"><input type="checkbox" id="coworker_is_vision"><span class="slider"></span></label>
+        </div>
+        <div class="row">
+          <div class="form-group">
+            <label>Temperatur-Override</label>
+            <div class="toggle-row" style="margin:0;padding:0;border:0">
+              <span>Aktiv (patcht temperature fuer dieses Modell)</span>
+              <label class="toggle"><input type="checkbox" id="coworker_temperature_override_enabled"><span class="slider"></span></label>
+            </div>
+            <div class="hint">Aus = Client-Einstellung (z.B. Copilot) bleibt unveraendert. An = temperature wird auf den Wert rechts gepatcht.</div>
+          </div>
+          <div class="form-group">
+            <label>Temperatur-Wert</label>
+            <input type="number" id="coworker_temperature_override" min="0" max="2" step="0.05" placeholder="0.7">
+            <div class="hint">Nur wirksam, wenn der Override aktiviert ist.</div>
+          </div>
         </div>
         <button class="btn btn-primary" onclick="testCategory('coworker')" style="margin-top:8px">Test-Endpunkt</button>
         <div class="status-line" id="coworker_test_status"></div>
@@ -1279,6 +1330,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
             <span>Vision (image_url Support)</span>
             <label class="toggle"><input type="checkbox" id="light_is_vision"><span class="slider"></span></label>
           </div>
+          <div class="row">
+            <div class="form-group">
+              <label>Temperatur-Override</label>
+              <div class="toggle-row" style="margin:0;padding:0;border:0">
+                <span>Aktiv (patcht temperature fuer dieses Modell)</span>
+                <label class="toggle"><input type="checkbox" id="light_temperature_override_enabled"><span class="slider"></span></label>
+              </div>
+              <div class="hint">Aus = Client-Einstellung (z.B. Copilot) bleibt unveraendert. An = temperature wird auf den Wert rechts gepatcht.</div>
+            </div>
+            <div class="form-group">
+              <label>Temperatur-Wert</label>
+              <input type="number" id="light_temperature_override" min="0" max="2" step="0.05" placeholder="0.7">
+              <div class="hint">Nur wirksam, wenn der Override aktiviert ist.</div>
+            </div>
+          </div>
           <button class="btn btn-small" onclick="testCategory('light',1)" style="margin-top:8px">Test Slot 1</button>
           <div class="status-line" id="light_test_status"></div>
         </div>
@@ -1325,6 +1391,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
             <span>Vision (image_url Support)</span>
             <label class="toggle"><input type="checkbox" id="light_is_vision_2"><span class="slider"></span></label>
           </div>
+          <div class="row">
+            <div class="form-group">
+              <label>Temperatur-Override</label>
+              <div class="toggle-row" style="margin:0;padding:0;border:0">
+                <span>Aktiv (patcht temperature fuer dieses Modell)</span>
+                <label class="toggle"><input type="checkbox" id="light_temperature_override_enabled_2"><span class="slider"></span></label>
+              </div>
+              <div class="hint">Aus = Client-Einstellung (z.B. Copilot) bleibt unveraendert. An = temperature wird auf den Wert rechts gepatcht.</div>
+            </div>
+            <div class="form-group">
+              <label>Temperatur-Wert</label>
+              <input type="number" id="light_temperature_override_2" min="0" max="2" step="0.05" placeholder="0.7">
+              <div class="hint">Nur wirksam, wenn der Override aktiviert ist.</div>
+            </div>
+          </div>
           <button class="btn btn-small" onclick="testCategory('light',2)" style="margin-top:8px">Test Slot 2</button>
           <div class="status-line" id="light_test_status_2"></div>
         </div>
@@ -1370,6 +1451,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
           <div class="toggle-row">
             <span>Vision (image_url Support)</span>
             <label class="toggle"><input type="checkbox" id="light_is_vision_3"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div class="form-group">
+              <label>Temperatur-Override</label>
+              <div class="toggle-row" style="margin:0;padding:0;border:0">
+                <span>Aktiv (patcht temperature fuer dieses Modell)</span>
+                <label class="toggle"><input type="checkbox" id="light_temperature_override_enabled_3"><span class="slider"></span></label>
+              </div>
+              <div class="hint">Aus = Client-Einstellung (z.B. Copilot) bleibt unveraendert. An = temperature wird auf den Wert rechts gepatcht.</div>
+            </div>
+            <div class="form-group">
+              <label>Temperatur-Wert</label>
+              <input type="number" id="light_temperature_override_3" min="0" max="2" step="0.05" placeholder="0.7">
+              <div class="hint">Nur wirksam, wenn der Override aktiviert ist.</div>
+            </div>
           </div>
           <button class="btn btn-small" onclick="testCategory('light',3)" style="margin-top:8px">Test Slot 3</button>
           <div class="status-line" id="light_test_status_3"></div>
@@ -1418,6 +1514,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
             <span>Vision (image_url Support)</span>
             <label class="toggle"><input type="checkbox" id="strong_is_vision"><span class="slider"></span></label>
           </div>
+          <div class="row">
+            <div class="form-group">
+              <label>Temperatur-Override</label>
+              <div class="toggle-row" style="margin:0;padding:0;border:0">
+                <span>Aktiv (patcht temperature fuer dieses Modell)</span>
+                <label class="toggle"><input type="checkbox" id="strong_temperature_override_enabled"><span class="slider"></span></label>
+              </div>
+              <div class="hint">Aus = Client-Einstellung (z.B. Copilot) bleibt unveraendert. An = temperature wird auf den Wert rechts gepatcht.</div>
+            </div>
+            <div class="form-group">
+              <label>Temperatur-Wert</label>
+              <input type="number" id="strong_temperature_override" min="0" max="2" step="0.05" placeholder="0.7">
+              <div class="hint">Nur wirksam, wenn der Override aktiviert ist.</div>
+            </div>
+          </div>
           <button class="btn btn-small" onclick="testCategory('strong',1)" style="margin-top:8px">Test Slot 1</button>
           <div class="status-line" id="strong_test_status"></div>
         </div>
@@ -1464,6 +1575,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
             <span>Vision (image_url Support)</span>
             <label class="toggle"><input type="checkbox" id="strong_is_vision_2"><span class="slider"></span></label>
           </div>
+          <div class="row">
+            <div class="form-group">
+              <label>Temperatur-Override</label>
+              <div class="toggle-row" style="margin:0;padding:0;border:0">
+                <span>Aktiv (patcht temperature fuer dieses Modell)</span>
+                <label class="toggle"><input type="checkbox" id="strong_temperature_override_enabled_2"><span class="slider"></span></label>
+              </div>
+              <div class="hint">Aus = Client-Einstellung (z.B. Copilot) bleibt unveraendert. An = temperature wird auf den Wert rechts gepatcht.</div>
+            </div>
+            <div class="form-group">
+              <label>Temperatur-Wert</label>
+              <input type="number" id="strong_temperature_override_2" min="0" max="2" step="0.05" placeholder="0.7">
+              <div class="hint">Nur wirksam, wenn der Override aktiviert ist.</div>
+            </div>
+          </div>
           <button class="btn btn-small" onclick="testCategory('strong',2)" style="margin-top:8px">Test Slot 2</button>
           <div class="status-line" id="strong_test_status_2"></div>
         </div>
@@ -1509,6 +1635,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
           <div class="toggle-row">
             <span>Vision (image_url Support)</span>
             <label class="toggle"><input type="checkbox" id="strong_is_vision_3"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div class="form-group">
+              <label>Temperatur-Override</label>
+              <div class="toggle-row" style="margin:0;padding:0;border:0">
+                <span>Aktiv (patcht temperature fuer dieses Modell)</span>
+                <label class="toggle"><input type="checkbox" id="strong_temperature_override_enabled_3"><span class="slider"></span></label>
+              </div>
+              <div class="hint">Aus = Client-Einstellung (z.B. Copilot) bleibt unveraendert. An = temperature wird auf den Wert rechts gepatcht.</div>
+            </div>
+            <div class="form-group">
+              <label>Temperatur-Wert</label>
+              <input type="number" id="strong_temperature_override_3" min="0" max="2" step="0.05" placeholder="0.7">
+              <div class="hint">Nur wirksam, wenn der Override aktiviert ist.</div>
+            </div>
           </div>
           <button class="btn btn-small" onclick="testCategory('strong',3)" style="margin-top:8px">Test Slot 3</button>
           <div class="status-line" id="strong_test_status_3"></div>
@@ -1557,6 +1698,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
             <span>Vision (image_url Support)</span>
             <label class="toggle"><input type="checkbox" id="vision_is_vision"><span class="slider"></span></label>
           </div>
+          <div class="row">
+            <div class="form-group">
+              <label>Temperatur-Override</label>
+              <div class="toggle-row" style="margin:0;padding:0;border:0">
+                <span>Aktiv (patcht temperature fuer dieses Modell)</span>
+                <label class="toggle"><input type="checkbox" id="vision_temperature_override_enabled"><span class="slider"></span></label>
+              </div>
+              <div class="hint">Aus = Client-Einstellung (z.B. Copilot) bleibt unveraendert. An = temperature wird auf den Wert rechts gepatcht.</div>
+            </div>
+            <div class="form-group">
+              <label>Temperatur-Wert</label>
+              <input type="number" id="vision_temperature_override" min="0" max="2" step="0.05" placeholder="0.7">
+              <div class="hint">Nur wirksam, wenn der Override aktiviert ist.</div>
+            </div>
+          </div>
           <button class="btn btn-small" onclick="testCategory('vision',1)" style="margin-top:8px">Test Slot 1</button>
           <div class="status-line" id="vision_test_status"></div>
         </div>
@@ -1603,6 +1759,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
             <span>Vision (image_url Support)</span>
             <label class="toggle"><input type="checkbox" id="vision_is_vision_2"><span class="slider"></span></label>
           </div>
+          <div class="row">
+            <div class="form-group">
+              <label>Temperatur-Override</label>
+              <div class="toggle-row" style="margin:0;padding:0;border:0">
+                <span>Aktiv (patcht temperature fuer dieses Modell)</span>
+                <label class="toggle"><input type="checkbox" id="vision_temperature_override_enabled_2"><span class="slider"></span></label>
+              </div>
+              <div class="hint">Aus = Client-Einstellung (z.B. Copilot) bleibt unveraendert. An = temperature wird auf den Wert rechts gepatcht.</div>
+            </div>
+            <div class="form-group">
+              <label>Temperatur-Wert</label>
+              <input type="number" id="vision_temperature_override_2" min="0" max="2" step="0.05" placeholder="0.7">
+              <div class="hint">Nur wirksam, wenn der Override aktiviert ist.</div>
+            </div>
+          </div>
           <button class="btn btn-small" onclick="testCategory('vision',2)" style="margin-top:8px">Test Slot 2</button>
           <div class="status-line" id="vision_test_status_2"></div>
         </div>
@@ -1648,6 +1819,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
           <div class="toggle-row">
             <span>Vision (image_url Support)</span>
             <label class="toggle"><input type="checkbox" id="vision_is_vision_3"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div class="form-group">
+              <label>Temperatur-Override</label>
+              <div class="toggle-row" style="margin:0;padding:0;border:0">
+                <span>Aktiv (patcht temperature fuer dieses Modell)</span>
+                <label class="toggle"><input type="checkbox" id="vision_temperature_override_enabled_3"><span class="slider"></span></label>
+              </div>
+              <div class="hint">Aus = Client-Einstellung (z.B. Copilot) bleibt unveraendert. An = temperature wird auf den Wert rechts gepatcht.</div>
+            </div>
+            <div class="form-group">
+              <label>Temperatur-Wert</label>
+              <input type="number" id="vision_temperature_override_3" min="0" max="2" step="0.05" placeholder="0.7">
+              <div class="hint">Nur wirksam, wenn der Override aktiviert ist.</div>
+            </div>
           </div>
           <button class="btn btn-small" onclick="testCategory('vision',3)" style="margin-top:8px">Test Slot 3</button>
           <div class="status-line" id="vision_test_status_3"></div>
@@ -2418,6 +2604,10 @@ async function loadConfig() {
             document.getElementById(key + '_timeout_seconds' + suffix).value = def.timeout_seconds || 180;
             document.getElementById(key + '_use_max_completion_tokens' + suffix).checked = !!def.use_max_completion_tokens;
             document.getElementById(key + '_is_vision' + suffix).checked = !!def.is_vision;
+            const toEnEl = document.getElementById(key + '_temperature_override_enabled' + suffix);
+            if (toEnEl) toEnEl.checked = !!def.temperature_override_enabled;
+            const toValEl = document.getElementById(key + '_temperature_override' + suffix);
+            if (toValEl) toValEl.value = def.temperature_override != null ? def.temperature_override : 0.7;
             // Label ist optional
             const labelEl = document.getElementById(key + '_label_' + (i+1));
             if (labelEl) labelEl.value = def.label || '';
@@ -2440,6 +2630,10 @@ async function loadConfig() {
         if (retryDelayEl) retryDelayEl.value = c.retry_delay_seconds || 5;
         document.getElementById(key + '_use_max_completion_tokens').checked = !!c.use_max_completion_tokens;
         document.getElementById(key + '_is_vision').checked = !!c.is_vision;
+        const toEnSingle = document.getElementById(key + '_temperature_override_enabled');
+        if (toEnSingle) toEnSingle.checked = !!c.temperature_override_enabled;
+        const toValSingleEl = document.getElementById(key + '_temperature_override');
+        if (toValSingleEl) toValSingleEl.value = c.temperature_override != null ? c.temperature_override : 0.7;
         const labelEl = document.getElementById(key + '_label_1');
         if (labelEl) labelEl.value = c.label || key;
       }
@@ -2583,6 +2777,8 @@ async function saveConfig() {
   for (const key of ['local','coworker','light','strong','vision']) {
     if (key === 'local' || key === 'coworker') {
       // local & coworker bleiben Single-Def Dict
+      const _toValSingleRaw = parseFloat(document.getElementById(key + '_temperature_override')?.value);
+      const _toValSingle = Number.isFinite(_toValSingleRaw) ? _toValSingleRaw : 0.7;
       cfg.model_categories[key] = {
         label: document.getElementById(key + '_label_1')?.value || key,
         api_url: document.getElementById(key + '_api_url').value,
@@ -2596,12 +2792,16 @@ async function saveConfig() {
         read_timeout_seconds: parseFloat(document.getElementById(key + '_read_timeout_seconds')?.value) || 120,
         use_max_completion_tokens: document.getElementById(key + '_use_max_completion_tokens').checked,
         is_vision: document.getElementById(key + '_is_vision').checked,
+        temperature_override_enabled: !!document.getElementById(key + '_temperature_override_enabled')?.checked,
+        temperature_override: _toValSingle,
       };
     } else {
       // Array mit 3 Slots
       const arr = [];
       for (let i = 0; i < 3; i++) {
         const suffix = i === 0 ? '' : '_' + (i+1);
+        const _toValRaw = parseFloat(document.getElementById(key + '_temperature_override' + suffix)?.value);
+        const _toVal = Number.isFinite(_toValRaw) ? _toValRaw : 0.7;
         arr.push({
           label: document.getElementById(key + '_label_' + (i+1))?.value || (i === 0 ? key + ' primary' : key + ' fallback ' + (i+1)),
           api_url: document.getElementById(key + '_api_url' + suffix).value,
@@ -2612,6 +2812,8 @@ async function saveConfig() {
           timeout_seconds: parseFloat(document.getElementById(key + '_timeout_seconds' + suffix).value) || 180,
           use_max_completion_tokens: document.getElementById(key + '_use_max_completion_tokens' + suffix).checked,
           is_vision: document.getElementById(key + '_is_vision' + suffix).checked,
+          temperature_override_enabled: !!document.getElementById(key + '_temperature_override_enabled' + suffix)?.checked,
+          temperature_override: _toVal,
         });
       }
       cfg.model_categories[key] = arr;
@@ -4450,7 +4652,7 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
             while round_no < CHAT_TOOL_MAX_ROUNDS + max(0, int(fg_cfg.get("max_retries", 1))):
                 round_no += 1
                 payload = {"model": model, "messages": messages, "stream": True,
-                           "tools": tools, "tool_choice": "auto", "temperature": 0.7}
+                           "tools": tools, "tool_choice": "auto"}
                 content_parts: List[str] = []
                 reasoning_parts: List[str] = []
                 tc_acc: Dict[int, Dict[str, Any]] = {}  # index → {id,name,args}
@@ -4637,8 +4839,7 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
                 "Du hast jetzt genug gearbeitet. Fasse das bisherige Ergebnis zusammen und "
                 "antworte direkt auf Deutsch OHNE weitere Tool-Calls."
             )})
-            payload = {"model": model, "messages": messages, "stream": True,
-                       "temperature": 0.7}
+            payload = {"model": model, "messages": messages, "stream": True}
             # Auch die Final-Fassung bekommt den Fremdzeichen-Guard: bis zu
             # 2 interne Restarts mit Sprach-Hinweis.
             _fg_final_restarts = 2 if fg_cfg.get("enabled") else 0
