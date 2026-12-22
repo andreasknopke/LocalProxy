@@ -2380,3 +2380,61 @@ def test_stream_single_model_retries_after_deepseek_passback_400(monkeypatch):
     assert "thinking" not in posted[1]
     assert any(e.get("type") == "done" for e in events)
     assert not any(e.get("type") == "error" for e in events)
+
+
+def test_deepseek_passback_caps_long_cached_reasoning(monkeypatch):
+    """Sehr lange gecachte Reasoning-Bloecke werden head+tail gekuerzt."""
+    _deepseek_setup(monkeypatch)
+    monkeypatch.setattr(proxy, "REASONING_PASSBACK_MAX_CHARS", 80)
+    tcs, history = _deepseek_tool_call_history()
+    long_reasoning = "START" + ("x" * 300) + "END"
+    proxy._reasoning_passback_record(history, "", tcs, long_reasoning)
+
+    body = {"model": "deepseek-flash",
+            "messages": history + [{"role": "user", "content": "weiter"}],
+            "tools": _DEEPSEEK_TOOLS}
+    payload = proxy._build_passthrough_payload(body, "light", 0)
+    asst = [m for m in payload["messages"] if m.get("role") == "assistant"][0]
+    rc = asst["reasoning_content"]
+    assert len(rc) == 80
+    assert rc.startswith("START")
+    assert rc.endswith("END")
+    assert "..." in rc
+
+
+def test_deepseek_passback_caps_client_provided_reasoning(monkeypatch):
+    """Auch vom Client (VS Code mit thinking:true) mitgeschicktes langes
+    reasoning_content wird gekuerzt, ohne dass Cache-Injektion noetig ist."""
+    _deepseek_setup(monkeypatch)
+    monkeypatch.setattr(proxy, "REASONING_PASSBACK_MAX_CHARS", 60)
+    long_reasoning = "HEAD" + ("y" * 400) + "TAIL"
+    history = [
+        {"role": "user", "content": "lies a.py"},
+        {"role": "assistant", "content": None,
+         "reasoning_content": long_reasoning, "tool_calls": []},
+    ]
+    body = {"model": "deepseek-flash",
+            "messages": history + [{"role": "user", "content": "weiter"}],
+            "tools": _DEEPSEEK_TOOLS}
+    payload = proxy._build_passthrough_payload(body, "light", 0)
+    asst = [m for m in payload["messages"] if m.get("role") == "assistant"][0]
+    rc = asst["reasoning_content"]
+    assert len(rc) == 60
+    assert rc.startswith("HEAD")
+    assert rc.endswith("TAIL")
+
+
+def test_deepseek_passback_cap_zero_disables_truncation(monkeypatch):
+    """REASONING_PASSBACK_MAX_CHARS=0 schaltet die Kuerzung ab."""
+    _deepseek_setup(monkeypatch)
+    monkeypatch.setattr(proxy, "REASONING_PASSBACK_MAX_CHARS", 0)
+    tcs, history = _deepseek_tool_call_history()
+    long_reasoning = "R" * 500
+    proxy._reasoning_passback_record(history, "", tcs, long_reasoning)
+
+    body = {"model": "deepseek-flash",
+            "messages": history + [{"role": "user", "content": "weiter"}],
+            "tools": _DEEPSEEK_TOOLS}
+    payload = proxy._build_passthrough_payload(body, "light", 0)
+    asst = [m for m in payload["messages"] if m.get("role") == "assistant"][0]
+    assert asst["reasoning_content"] == long_reasoning
