@@ -1737,6 +1737,30 @@ def test_temperature_override_invalid_value_ignored(monkeypatch):
     assert payload["temperature"] == 0.1
 
 
+def test_apply_config_file_reads_temperature_override_fields(monkeypatch):
+    """_apply_config_file muss die Per-Modell-Temperatur-Override-Felder
+    (auch bei Array-Kategorien wie light) in _MODEL_CATEGORIES uebernehmen."""
+    cfg = {"model_categories": {
+        "local": {"api_url": "http://x/v1/chat/completions", "model_name": "m1",
+                  "temperature_override_enabled": True, "temperature_override": 0.6},
+        "light": [{"api_url": "http://y/v1/chat/completions", "model_name": "m2",
+                   "temperature_override_enabled": True, "temperature_override": 0.8}],
+    }}
+    orig_local = json.loads(json.dumps(proxy._MODEL_CATEGORIES["local"]))
+    orig_light = json.loads(json.dumps(proxy._MODEL_CATEGORIES["light"]))
+    monkeypatch.setattr(proxy, "_WEBUI_AVAILABLE", True)
+    monkeypatch.setattr(proxy, "_webui_load_config", lambda: cfg)
+    try:
+        proxy._apply_config_file()
+        assert proxy._MODEL_CATEGORIES["local"]["temperature_override_enabled"] is True
+        assert proxy._MODEL_CATEGORIES["local"]["temperature_override"] == 0.6
+        assert proxy._MODEL_CATEGORIES["light"][0]["temperature_override_enabled"] is True
+        assert proxy._MODEL_CATEGORIES["light"][0]["temperature_override"] == 0.8
+    finally:
+        proxy._MODEL_CATEGORIES["local"] = orig_local
+        proxy._MODEL_CATEGORIES["light"] = orig_light
+
+
 def test_inject_local_anti_loop_system_no_existing_system():
     """Anti-Loop-Prompt wird an Position 0 eingefuegt wenn kein system vorhanden."""
     msgs = [{"role": "user", "content": "hello"}]

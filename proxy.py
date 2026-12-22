@@ -1275,7 +1275,8 @@ def _apply_config_file() -> None:
                     for field in ("label", "api_url", "api_key", "model_name", "max_tokens",
                                    "use_max_completion_tokens", "is_vision", "timeout_seconds",
                                    "read_timeout_seconds", "retry_on_timeout", "retry_delay_seconds",
-                                   "prefill_progress"):
+                                   "prefill_progress", "temperature_override_enabled",
+                                   "temperature_override"):
                         if field in sc:
                             val = sc[field]
                             if field in ("api_url", "api_key") and isinstance(val, str) and val.strip() == "":
@@ -1291,6 +1292,11 @@ def _apply_config_file() -> None:
                             elif field == "prefill_progress":
                                 val = bool(val) if not isinstance(val, str) else \
                                     str(val).lower() in {"1", "true", "yes", "y", "on"}
+                            elif field == "temperature_override_enabled":
+                                val = bool(val) if not isinstance(val, str) else \
+                                    str(val).lower() in {"1", "true", "yes", "y", "on"}
+                            elif field == "temperature_override":
+                                val = float(val)
                             elif field in ("timeout_seconds", "read_timeout_seconds", "retry_delay_seconds"):
                                 val = float(val)
                             elif field == "retry_on_timeout":
@@ -1303,7 +1309,8 @@ def _apply_config_file() -> None:
                     for field in ("label", "api_url", "api_key", "model_name", "max_tokens",
                                    "use_max_completion_tokens", "is_vision", "timeout_seconds",
                                    "read_timeout_seconds", "retry_on_timeout", "retry_delay_seconds",
-                                   "prefill_progress"):
+                                   "prefill_progress", "temperature_override_enabled",
+                                   "temperature_override"):
                         if field in sc:
                             val = sc[field]
                             if field in ("api_url", "api_key") and isinstance(val, str) and val.strip() == "":
@@ -1319,6 +1326,11 @@ def _apply_config_file() -> None:
                             elif field == "prefill_progress":
                                 val = bool(val) if not isinstance(val, str) else \
                                     str(val).lower() in {"1", "true", "yes", "y", "on"}
+                            elif field == "temperature_override_enabled":
+                                val = bool(val) if not isinstance(val, str) else \
+                                    str(val).lower() in {"1", "true", "yes", "y", "on"}
+                            elif field == "temperature_override":
+                                val = float(val)
                             elif field in ("timeout_seconds", "read_timeout_seconds", "retry_delay_seconds"):
                                 val = float(val)
                             elif field == "retry_on_timeout":
@@ -1334,7 +1346,8 @@ def _apply_config_file() -> None:
                     element: Dict[str, Any] = {}
                     for field in ("label", "api_url", "api_key", "model_name", "max_tokens",
                                    "use_max_completion_tokens", "is_vision", "timeout_seconds",
-                                   "prefill_progress"):
+                                   "prefill_progress", "temperature_override_enabled",
+                                   "temperature_override"):
                         if field in d:
                             val = d[field]
                             if field in ("api_url", "api_key") and isinstance(val, str) and val.strip() == "":
@@ -1350,6 +1363,11 @@ def _apply_config_file() -> None:
                             elif field == "prefill_progress":
                                 val = (bool(val) if not isinstance(val, str) else
                                        str(val).lower() in {"1", "true", "yes", "y", "on"})
+                            elif field == "temperature_override_enabled":
+                                val = (bool(val) if not isinstance(val, str) else
+                                       str(val).lower() in {"1", "true", "yes", "y", "on"})
+                            elif field == "temperature_override":
+                                val = float(val)
                             elif field == "timeout_seconds":
                                 val = float(val)
                             element[field] = val
