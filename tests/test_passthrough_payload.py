@@ -1650,27 +1650,45 @@ def test_apply_config_file_reads_thinking_off_keys(monkeypatch):
 
 
 def test_build_passthrough_payload_qwen_anti_loop(monkeypatch):
-    """Passthrough-Payload fuer Qwen local-Modell enthaelt Anti-Loop-Werte."""
+    """Passthrough-Payload fuer Qwen local-Modell enthaelt Anti-Loop-Werte;
+    temperature wird vom globalen Override (0.7) ueberschrieben."""
     monkeypatch.setitem(proxy._MODEL_CATEGORIES["local"], "model_name", "qwen3.8-26b")
     body = {"model": "irrelevant", "messages": [{"role": "user", "content": "hi"}],
             "temperature": 1.0, "top_p": 1.0, "presence_penalty": 0.0}
     payload = proxy._build_passthrough_payload(body, "local", 0)
-    assert payload["temperature"] == 0.3
+    assert payload["temperature"] == proxy.GLOBAL_TEMPERATURE_OVERRIDE == 0.7
     assert payload["presence_penalty"] == 0.5
     assert payload["top_p"] == 0.95
 
 
 def test_build_passthrough_payload_coworker_qwen_anti_loop(monkeypatch):
-    """Passthrough-Payload fuer Qwen coworker-Modell enthaelt Anti-Loop-Werte."""
+    """Passthrough-Payload fuer Qwen coworker-Modell enthaelt Anti-Loop-Werte;
+    temperature wird vom globalen Override (0.7) ueberschrieben."""
     monkeypatch.setitem(proxy._MODEL_CATEGORIES["coworker"], "model_name", "qwen3.8-26b")
     monkeypatch.setitem(proxy._MODEL_CATEGORIES["coworker"], "api_url", "http://localhost:9999/v1/chat/completions")
     body = {"model": "irrelevant", "messages": [{"role": "user", "content": "hi"}],
             "temperature": 1.0, "top_p": 1.0, "presence_penalty": 0.0}
     payload = proxy._build_passthrough_payload(body, "coworker", 0)
     assert payload["model"] == "qwen3.8-26b"
-    assert payload["temperature"] == 0.3
+    assert payload["temperature"] == proxy.GLOBAL_TEMPERATURE_OVERRIDE == 0.7
     assert payload["presence_penalty"] == 0.5
     assert payload["top_p"] == 0.95
+
+
+def test_build_passthrough_payload_global_temperature_override(monkeypatch):
+    """Globaler Temperatur-Override: 0.7 auch wenn Client 0.1 sendet ODER
+    temperature ganz fehlt — fuer alle Kategorien."""
+    monkeypatch.setitem(proxy._MODEL_CATEGORIES["local"], "model_name", "some-local-model")
+    monkeypatch.setitem(proxy._MODEL_CATEGORIES["coworker"], "model_name", "some-coworker-model")
+    monkeypatch.setitem(proxy._MODEL_CATEGORIES["coworker"], "api_url", "http://localhost:9999/v1/chat/completions")
+    for category in ("local", "coworker"):
+        body = {"model": "irrelevant", "messages": [{"role": "user", "content": "hi"}],
+                "temperature": 0.1}
+        p = proxy._build_passthrough_payload(body, category, 0)
+        assert p["temperature"] == proxy.GLOBAL_TEMPERATURE_OVERRIDE == 0.7, category
+        body2 = {"model": "irrelevant", "messages": [{"role": "user", "content": "hi"}]}
+        p2 = proxy._build_passthrough_payload(body2, category, 0)
+        assert p2["temperature"] == proxy.GLOBAL_TEMPERATURE_OVERRIDE == 0.7, category
 
 
 def test_inject_local_anti_loop_system_no_existing_system():

@@ -457,6 +457,12 @@ HINDSIGHT_DIR: Path = Path(os.getenv("HINDSIGHT_DIR", "./data/.hindsight_memory"
 # ── Tool-Result-Capping ────────────────────────────────────────────────────
 TOOL_RESULT_CAP: int = int(os.getenv("TOOL_RESULT_CAP", "0"))
 
+# ── Globaler Temperatur-Override ──────────────────────────────────────────
+# Erzwingt fuer ALLE Modell-Calls (alle Kategorien/Provider) denselben
+# temperature-Wert — unabhaengig vom Client-Request und von modellspezifischen
+# Patches (z.B. Qwen-Anti-Loop). Default 0.7, per Env uebersteuerbar.
+GLOBAL_TEMPERATURE_OVERRIDE: float = float(os.getenv("GLOBAL_TEMPERATURE", "0.7"))
+
 # ── Laguna-S-2.1 Sampling & Anti-Loop ─────────────────────────────────────
 # Empfohlene Parameter aus poolside/Laguna-S-2.1 Diskussion #23:
 #   temp=0.7, top_p=0.95, top_k=20, min_p=0.0
@@ -4174,6 +4180,19 @@ def _patch_qwen_anti_loop_payload(payload: Dict[str, Any], model_name: str) -> N
         _log(f"Qwen-Anti-Loop: {'; '.join(fixes)} (model={model_name})")
 
 
+def _apply_global_temperature_override(payload: Dict[str, Any], label: str = "Passthrough") -> None:
+    """Setzt global temperature=0.7 fuer alle Modell-Calls (letzte Instanz).
+
+    Muss NACH allen modellspezifischen Patches (Qwen-Anti-Loop etc.) laufen,
+    damit der globale Override gewinnt.
+    """
+    cur = payload.get("temperature")
+    if cur != GLOBAL_TEMPERATURE_OVERRIDE:
+        payload["temperature"] = GLOBAL_TEMPERATURE_OVERRIDE
+        _log(f"Global-Temp-Override [{label}]: temperature {cur}->{GLOBAL_TEMPERATURE_OVERRIDE} "
+             f"(model={payload.get('model')})")
+
+
 _ANTI_LOOP_MARKER: str = "[LOCAL ANTI-LOOP RULES]"
 
 
@@ -4291,7 +4310,11 @@ def _build_passthrough_payload(body: Dict[str, Any], category: str, def_idx: int
     # Tool-Injektionen, damit `tools` final bekannt ist).
     _patch_deepseek_payload(payload, cat, category, force_no_thinking=force_no_thinking)
 
-    return _clean_payload(payload, keep_tools=True, keep_top_k=False)
+    payload = _clean_payload(payload, keep_tools=True, keep_top_k=False)
+    # Globaler Temperatur-Override: gewinnt gegen Client-Request UND
+    # modellspezifische Patches (z.B. Qwen-Anti-Loop).
+    _apply_global_temperature_override(payload, "Passthrough")
+    return payload
 
 
 # ═══════════════════════════════════════════════════════════════════════════

@@ -4450,7 +4450,7 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
             while round_no < CHAT_TOOL_MAX_ROUNDS + max(0, int(fg_cfg.get("max_retries", 1))):
                 round_no += 1
                 payload = {"model": model, "messages": messages, "stream": True,
-                           "tools": tools, "tool_choice": "auto"}
+                           "tools": tools, "tool_choice": "auto", "temperature": 0.7}
                 content_parts: List[str] = []
                 reasoning_parts: List[str] = []
                 tc_acc: Dict[int, Dict[str, Any]] = {}  # index → {id,name,args}
@@ -4637,7 +4637,8 @@ async def _chat_agent_loop(api_messages: List[Dict[str, Any]], url: str,
                 "Du hast jetzt genug gearbeitet. Fasse das bisherige Ergebnis zusammen und "
                 "antworte direkt auf Deutsch OHNE weitere Tool-Calls."
             )})
-            payload = {"model": model, "messages": messages, "stream": True}
+            payload = {"model": model, "messages": messages, "stream": True,
+                       "temperature": 0.7}
             # Auch die Final-Fassung bekommt den Fremdzeichen-Guard: bis zu
             # 2 interne Restarts mit Sprach-Hinweis.
             _fg_final_restarts = 2 if fg_cfg.get("enabled") else 0
